@@ -2,7 +2,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api/endpoints";
 import { fmt } from "../api/format";
-import type { RecommendationKind } from "../api/types";
+import type { Recommendation, RecommendationKind } from "../api/types";
 import { useSession } from "../auth/session";
 import { PageHead } from "../components/PageHead";
 import { Pager } from "../components/Pager";
@@ -11,6 +11,18 @@ import { WarehouseSelect } from "../components/WarehouseSelect";
 import { RecommendationCard } from "./RecommendationCard";
 
 const SIZE = 20;
+
+/** Lines of one shipment arrive next to each other; this folds them into one card per truck. */
+function groupShipments(items: Recommendation[]): Recommendation[][] {
+  const groups = new Map<string, Recommendation[]>();
+  for (const item of items) {
+    const key = item.shipmentId ?? item.recommendationId;
+    const group = groups.get(key);
+    if (group) group.push(item);
+    else groups.set(key, [item]);
+  }
+  return [...groups.values()];
+}
 const VIEWS = [
   { id: "open", label: "Waiting", status: "PENDING_REVIEW,PENDING_MANAGER" },
   { id: "manager", label: "Needs manager", status: "PENDING_MANAGER" },
@@ -91,8 +103,8 @@ export function Approvals() {
       {recs.data && recs.data.items.length > 0 && (
         <>
           <div className="rec-list" style={{ opacity: recs.isPlaceholderData ? 0.6 : 1 }}>
-            {recs.data.items.map((rec) => (
-              <RecommendationCard key={`${rec.recommendationId}-${rec.version}`} rec={rec} plannerLimit={limit} />
+            {groupShipments(recs.data.items).map((lines) => (
+              <RecommendationCard key={`${lines[0].recommendationId}-${lines[0].version}`} rec={lines[0]} lines={lines} plannerLimit={limit} />
             ))}
           </div>
           <Pager page={page} size={SIZE} total={recs.data.total} onPage={(next) => update({ page: String(next) })} />

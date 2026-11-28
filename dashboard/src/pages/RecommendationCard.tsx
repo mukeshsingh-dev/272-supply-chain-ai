@@ -29,7 +29,25 @@ function History({ id }: { id: string }) {
   );
 }
 
-export function RecommendationCard({ rec, plannerLimit }: { rec: Recommendation; plannerLimit: number }) {
+const RISK_ORDER = { HIGH: 0, MEDIUM: 1, LOW: 2 } as const;
+
+/** A short, stable name for the truck a transfer travels on, taken from its shipment. */
+function truckId(rec: Pick<Recommendation, "shipmentId" | "recommendationId">): string {
+  return `TRK-${(rec.shipmentId ?? rec.recommendationId).replace(/-/g, "").slice(0, 6).toUpperCase()}`;
+}
+
+const products = (n: number) => `${n} product${n === 1 ? "" : "s"}`;
+
+export function RecommendationCard({
+  rec,
+  lines,
+  plannerLimit,
+}: {
+  rec: Recommendation;
+  /** Every line of the shipment this recommendation belongs to, including rec itself. */
+  lines?: Recommendation[];
+  plannerLimit: number;
+}) {
   const session = useSession();
   const toast = useToast();
   const client = useQueryClient();
@@ -37,11 +55,26 @@ export function RecommendationCard({ rec, plannerLimit }: { rec: Recommendation;
   const [quantity, setQuantity] = useState(String(rec.quantity));
   const [error, setError] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
+  const all = lines && lines.length > 1 ? lines : [rec];
+  const [unticked, setUnticked] = useState<Set<string>>(() => new Set());
   const open = rec.status === "PENDING_REVIEW" || rec.status === "PENDING_MANAGER";
   const manager = session.has("SUPPLY_MANAGER");
   const planner = session.has("PLANNER");
   const me = session.me?.username;
-  const aboveLimit = rec.totalValue > plannerLimit;
+  const truck = rec.kind === "TRANSFER";
+  const multi = all.length > 1;
+  const freight = all.reduce((sum, line) => sum + (line.freightCost ?? 0), 0);
+  const totalValue = all.reduce((sum, line) => sum + line.totalValue, 0);
+  const riskLevel = all.reduce((worst, line) => (RISK_ORDER[line.riskLevel] < RISK_ORDER[worst] ? line.riskLevel : worst), rec.riskLevel);
+  const selected = all.filter((line) => !unticked.has(line.recommendationId));
+  const partial = multi && selected.length < all.length;
+  // A part of a shipment still needs a whole truck, so it carries the full freight.
+  const decisionValue = partial ? selected.reduce((sum, line) => sum + line.quantity * line.unitCost, 0) + freight : totalValue;
+  const aboveLimit = decisionValue > plannerLimit;
+  const lineIds = partial ? selected.map((line) => line.recommendationId) : undefined;
+  const target = selected[0] ?? rec;
+  const name = truck ? `truck ${truckId(rec)}` : rec.productName;
+  const leftOver = partial ? ` ${products(all.length - selected.length)} stay waiting on a new truck.` : "";
 
   const refresh = () => {
     void client.invalidateQueries({ queryKey: ["recommendations"] });
@@ -56,26 +89,31 @@ export function RecommendationCard({ rec, plannerLimit }: { rec: Recommendation;
   };
   const approve = useMutation({
     mutationFn: () =>
-      api.approve(rec.recommendationId, rec.version, {
+      api.approve(target.recommendationId, target.version, {
         comment: comment.trim() || undefined,
-        quantity: manager && override !== rec.quantity ? override : undefined,
+        quantity: !multi && manager && override !== rec.quantity ? override : undefined,
+        lineIds,
       }),
     onSuccess: ({ data }) => {
       setError(null);
       toast.show(
         data.recommendation.status === "PENDING_MANAGER"
-          ? `Endorsed. ${rec.productName} now waits for a supply manager.`
-          : `Approved. Draft order ${data.draftOrderId} created.`,
+          ? `Endorsed ${partial ? `${products(selected.length)} of ${name}` : name}. It now waits for a supply manager.${leftOver}`
+          : `Approved. Draft order ${data.draftOrderId} created${multi ? ` with ${products(selected.length)}` : ""}.${leftOver}`,
       );
       refresh();
     },
     onError,
   });
   const reject = useMutation({
-    mutationFn: () => api.reject(rec.recommendationId, rec.version, comment.trim()),
+    mutationFn: () => api.reject(target.recommendationId, target.version, comment.trim(), lineIds),
     onSuccess: () => {
       setError(null);
-      toast.show(`Rejected ${rec.kind === "TRANSFER" ? "transfer" : "reorder"} for ${rec.productName}.`);
+      toast.show(
+        truck
+          ? `Rejected ${partial ? `${products(selected.length)} of ` : ""}${name} from ${rec.sourceWarehouseId} to ${rec.warehouseId}.${leftOver}`
+          : `Rejected reorder for ${rec.productName}.`,
+      );
       refresh();
     },
     onError,
@@ -83,44 +121,119 @@ export function RecommendationCard({ rec, plannerLimit }: { rec: Recommendation;
   const busy = approve.isPending || reject.isPending;
   const override = Math.round(Number(quantity));
   const overrideValid = Number.isFinite(override) && override > 0;
-  const changed = manager && overrideValid && override !== rec.quantity;
+  const changed = !multi && manager && overrideValid && override !== rec.quantity;
 
   let blocker: string | null = null;
   if (!planner && !manager) blocker = "Only planners and supply managers can decide.";
   else if (rec.status === "PENDING_MANAGER" && !manager) blocker = `Endorsed by ${rec.endorsedBy}. Waiting for a supply manager.`;
   else if (manager && rec.endorsedBy === me) blocker = "You endorsed this order, so someone else must give final approval.";
 
-  const approveLabel = !manager && aboveLimit ? "Endorse for manager" : changed ? `Approve ${fmt.int(override)}` : "Approve";
-  const title =
-    rec.kind === "TRANSFER"
-      ? `Move ${fmt.int(rec.quantity)} from ${rec.sourceWarehouseId} to ${rec.warehouseId}`
-      : `Reorder ${fmt.int(rec.quantity)} for ${rec.warehouseId}`;
+  const canTick = multi && open && !blocker;
+  const toggle = (id: string) =>
+    setUnticked((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  const part = partial ? ` ${selected.length} of ${all.length}` : "";
+  const approveLabel = !manager && aboveLimit ? `Endorse${part} for manager` : changed ? `Approve ${fmt.int(override)}` : `Approve${part}`;
+  const units = all.reduce((sum, line) => sum + line.quantity, 0);
+  const title = truck ? `Truck ${truckId(rec)} · ${rec.sourceWarehouseId} → ${rec.warehouseId}` : `Reorder ${fmt.int(rec.quantity)} for ${rec.warehouseId}`;
 
   return (
-    <article className={`rec ${rec.riskLevel.toLowerCase()}`} aria-label={`${title}, ${rec.productName}`}>
+    <article className={`rec ${riskLevel.toLowerCase()}`} aria-label={truck ? `${title}, ${products(all.length)}` : `${title}, ${rec.productName}`}>
       <div className="rec-top">
         <div style={{ minWidth: 0 }}>
-          <div className="eyebrow">{rec.kind === "TRANSFER" ? "Transfer" : "Reorder"} · <span className="mono">{rec.sku}</span></div>
+          <div className="eyebrow">
+            {truck ? (
+              <>Transfer · {products(all.length)} · {fmt.int(units)} units</>
+            ) : (
+              <>Reorder · <span className="mono">{rec.sku}</span></>
+            )}
+          </div>
           <h3>{title}</h3>
-          <div className="muted">{rec.productName}</div>
+          {!truck && <div className="muted">{rec.productName}</div>}
         </div>
         <div style={{ display: "grid", justifyItems: "end", gap: 4 }}>
-          <span className="kpi-value" style={{ fontSize: 22 }}>{fmt.money(rec.totalValue)}</span>
+          <span className="kpi-value" style={{ fontSize: 22 }}>{fmt.money(totalValue)}</span>
+          {partial && <span className="muted" style={{ fontSize: 13 }}>Ticked: {fmt.money(decisionValue)}</span>}
           <span className="btn-row" style={{ gap: 4 }}>
-            <RiskChip level={rec.riskLevel} />
+            <RiskChip level={riskLevel} />
             {rec.status === "PENDING_REVIEW" && aboveLimit && <span className="chip medium">Needs manager</span>}
             {rec.status === "PENDING_MANAGER" && <span className="chip medium">Endorsed · needs manager</span>}
             {!open && <span className={`chip ${rec.status === "APPROVED" ? "low" : "neutral"}`}>{fmt.status(rec.status)}</span>}
           </span>
         </div>
       </div>
-      <p>{rec.reason}</p>
+      {truck ? (
+        <div className="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                {canTick && (
+                  <th style={{ width: 36 }}>
+                    <input
+                      type="checkbox"
+                      aria-label="Tick every product"
+                      checked={selected.length === all.length}
+                      ref={(box) => {
+                        if (box) box.indeterminate = selected.length > 0 && selected.length < all.length;
+                      }}
+                      onChange={() => setUnticked(selected.length === all.length ? new Set(all.map((line) => line.recommendationId)) : new Set())}
+                    />
+                  </th>
+                )}
+                <th>Product</th>
+                <th className="num">Units</th>
+                <th className="num">Per unit</th>
+                <th className="num">Value</th>
+              </tr>
+            </thead>
+            <tbody>
+              {all.map((line) => {
+                const ticked = !unticked.has(line.recommendationId);
+                return (
+                  <tr key={line.recommendationId} style={canTick && !ticked ? { opacity: 0.5 } : undefined}>
+                    {canTick && (
+                      <td>
+                        <input
+                          type="checkbox"
+                          aria-label={`Include ${line.productName}`}
+                          checked={ticked}
+                          onChange={() => toggle(line.recommendationId)}
+                        />
+                      </td>
+                    )}
+                    <td>
+                      <div className="cell-title">{line.productName}</div>
+                      <div className="cell-sub mono">{line.sku}</div>
+                    </td>
+                    <td className="num">{fmt.int(line.quantity)}</td>
+                    <td className="num">{fmt.cents(line.unitCost)}</td>
+                    <td className="num">{fmt.money(line.quantity * line.unitCost)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <p>{rec.reason}</p>
+      )}
+      {partial && (
+        <p className="muted" style={{ fontSize: 13, margin: 0 }}>
+          {selected.length === 0
+            ? "Tick at least one product to decide."
+            : `Unticked products stay waiting on a new truck. Each truck pays its own freight of ${fmt.money(freight)}.`}
+        </p>
+      )}
       <div className="rec-meta">
         {rec.kind === "TRANSFER" ? (
           <>
             <span>{fmt.int(rec.distanceMiles)} miles</span>
             <span>{rec.leadDays} days by truck</span>
-            <span>Freight {fmt.money(rec.freightCost)}</span>
+            <span>Freight {fmt.money(freight)} for the truck</span>
           </>
         ) : (
           <>
@@ -129,7 +242,7 @@ export function RecommendationCard({ rec, plannerLimit }: { rec: Recommendation;
           </>
         )}
         <span>Arrives {fmt.date(rec.expectedArrival)}</span>
-        <span>{fmt.cents(rec.unitCost)} per unit</span>
+        {!truck && <span>{fmt.cents(rec.unitCost)} per unit</span>}
         {rec.decidedBy && <span>Decided by {rec.decidedBy}</span>}
         <button type="button" className="btn small" aria-expanded={showHistory} onClick={() => setShowHistory((v) => !v)}>
           {showHistory ? "Hide history" : "History"}
@@ -154,7 +267,7 @@ export function RecommendationCard({ rec, plannerLimit }: { rec: Recommendation;
                   onChange={(event) => setComment(event.target.value)}
                 />
               </label>
-              {manager && (
+              {manager && !multi && (
                 <label className="field" style={{ width: 150 }}>
                   <span>Quantity</span>
                   <input
@@ -170,22 +283,22 @@ export function RecommendationCard({ rec, plannerLimit }: { rec: Recommendation;
                 </label>
               )}
               <div className="btn-row">
-                <button type="button" className="btn primary" disabled={busy || (manager && !overrideValid)} onClick={() => approve.mutate()}>
+                <button type="button" className="btn primary" disabled={busy || selected.length === 0 || (manager && !multi && !overrideValid)} onClick={() => approve.mutate()}>
                   {approve.isPending ? "Saving…" : approveLabel}
                 </button>
                 <button
                   type="button"
                   className="btn danger"
-                  disabled={busy || comment.trim().length === 0}
+                  disabled={busy || selected.length === 0 || comment.trim().length === 0}
                   title={comment.trim().length === 0 ? "Add a comment to reject" : undefined}
                   onClick={() => reject.mutate()}
                 >
-                  {reject.isPending ? "Saving…" : "Reject"}
+                  {reject.isPending ? "Saving…" : `Reject${part}`}
                 </button>
               </div>
             </div>
           )}
-          {manager && !blocker && (
+          {manager && !blocker && !multi && (
             <p id={`quantity-note-${rec.recommendationId}`} className="muted" style={{ fontSize: 13 }}>
               {changed
                 ? `Override: ${fmt.int(rec.quantity)} → ${fmt.int(override)} units, new value ${fmt.money(override * rec.unitCost)}. The change is recorded in the audit log.`

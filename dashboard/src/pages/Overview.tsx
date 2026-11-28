@@ -9,27 +9,6 @@ import { RiskChip } from "../components/RiskChip";
 import { ErrorState, Loading } from "../components/States";
 import { useToast } from "../components/toastContext";
 
-function Compare({ label, model, baseline }: { label: string; model: number; baseline: number }) {
-  const max = Math.max(model, baseline, 0.0001);
-  return (
-    <div style={{ display: "grid", gap: 6 }}>
-      <div className="kpi-label">{label}</div>
-      {[
-        ["XGBoost", model, "var(--accent)"],
-        ["Seasonal naive", baseline, "var(--muted)"],
-      ].map(([name, value, color]) => (
-        <div key={name as string} style={{ display: "grid", gridTemplateColumns: "110px 1fr 56px", gap: 8, alignItems: "center" }}>
-          <span className="muted">{name}</span>
-          <span style={{ height: 8, borderRadius: 4, background: "var(--line)", overflow: "hidden" }}>
-            <span style={{ display: "block", height: "100%", width: `${((value as number) / max) * 100}%`, background: color as string }} />
-          </span>
-          <span className="num" style={{ textAlign: "right" }}>{fmt.pct(value as number)}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
 export function Overview() {
   const session = useSession();
   const toast = useToast();
@@ -97,24 +76,7 @@ export function Overview() {
         </Link>
       </section>
 
-      <section className="grid two">
-        <div className="panel">
-          <div className="panel-head">
-            <h2>Demand forecast</h2>
-            <span className="chip accent mono">{s.model?.modelVersion ?? "no active model"}</span>
-          </div>
-          {s.model ? (
-            <div style={{ display: "grid", gap: 12 }}>
-              <Compare label="Weekly error (WAPE), last 6 months" model={s.model.weeklyWape} baseline={s.model.baselineWeeklyWape} />
-              <p className="muted">
-                Lower is better. The quality gate needs weekly WAPE under 25% and below the baseline before a model can go live.
-              </p>
-            </div>
-          ) : (
-            <p className="muted">No model has passed the quality gate yet.</p>
-          )}
-        </div>
-
+      <section>
         <div className="panel">
           <div className="panel-head">
             <h2>Data quality</h2>

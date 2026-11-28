@@ -94,9 +94,10 @@ public class PlatformController {
             @RequestParam(required = false) String warehouseId,
             @RequestParam(required = false) String category,
             @RequestParam(required = false) String search,
+            @RequestParam(required = false) String sort,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "50") int size) {
-        return readService.risks(level, warehouseId, category, search, page, size);
+        return readService.risks(level, warehouseId, category, search, sort, page, size);
     }
 
     @GetMapping("/risks/{sku}/{warehouseId}")
@@ -134,9 +135,11 @@ public class PlatformController {
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String kind,
             @RequestParam(required = false) String warehouseId,
+            @RequestParam(required = false) String sku,
+            @RequestParam(required = false) String sort,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "50") int size) {
-        return recommendationService.list(status, kind, warehouseId, page, size);
+        return recommendationService.list(status, kind, warehouseId, sku, sort, page, size);
     }
 
     @GetMapping("/recommendations/{id}")
@@ -157,7 +160,8 @@ public class PlatformController {
                 id,
                 version,
                 body == null ? null : body.comment(),
-                body == null ? null : body.quantity());
+                body == null ? null : body.quantity(),
+                body == null ? null : body.lineIds());
         Map<?, ?> recommendation = (Map<?, ?>) result.get("recommendation");
         long updatedVersion = ((Number) recommendation.get("version")).longValue();
         return ResponseEntity.ok().eTag(IfMatch.etag(updatedVersion)).body(result);
@@ -169,7 +173,8 @@ public class PlatformController {
             @PathVariable UUID id,
             @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch,
             @Valid @RequestBody RejectRequest body) {
-        Map<String, Object> result = recommendationService.reject(id, IfMatch.requireVersion(ifMatch), body.comment());
+        Map<String, Object> result = recommendationService.reject(
+                id, IfMatch.requireVersion(ifMatch), body.comment(), body.lineIds());
         Map<?, ?> recommendation = (Map<?, ?>) result.get("recommendation");
         long updatedVersion = ((Number) recommendation.get("version")).longValue();
         return ResponseEntity.ok().eTag(IfMatch.etag(updatedVersion)).body(result);
@@ -302,9 +307,11 @@ public class PlatformController {
 
     public record ApproveRequest(
             @Size(max = 500) String comment,
-            @Positive Integer quantity) {}
+            @Positive Integer quantity,
+            @Size(max = 500) List<UUID> lineIds) {}
 
-    public record RejectRequest(@NotBlank @Size(max = 500) String comment) {}
+    /** lineIds, when given, rejects only those products of a shipment; the rest stay waiting. */
+    public record RejectRequest(@NotBlank @Size(max = 500) String comment, @Size(max = 500) List<UUID> lineIds) {}
 
     public record SettingUpdateRequest(@NotNull BigDecimal value) {}
 

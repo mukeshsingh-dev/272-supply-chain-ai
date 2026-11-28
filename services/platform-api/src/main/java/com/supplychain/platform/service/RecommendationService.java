@@ -32,44 +32,79 @@ public class RecommendationService {
     }
 
     public PageResponse<Map<String, Object>> list(
-            String status, String kind, String warehouseId, int page, int size) {
+            String status, String kind, String warehouseId, String sku, String sort, int page, int size) {
         validatePage(page, size);
         List<String> statuses = parseStatuses(status);
         if (kind != null && !kind.isBlank() && !List.of("REORDER", "TRANSFER").contains(kind)) {
             throw ApiException.badRequest("kind must be REORDER or TRANSFER");
         }
-        String filter = """
-                WHERE status IN (:statuses)
-                  AND (CAST(:kind AS text) IS NULL OR kind = :kind)
-                  AND (CAST(:warehouseId AS text) IS NULL OR warehouse_id = :warehouseId OR source_warehouse_id = :warehouseId)
+        String order = switch (sort == null || sort.isBlank() ? "urgency" : sort) {
+            case "urgency" -> "risk_rank, card_stockout NULLS LAST, card_value DESC";
+            case "value" -> "card_value DESC";
+            case "stockout" -> "card_stockout NULLS LAST, risk_rank, card_value DESC";
+            default -> throw ApiException.badRequest("sort must be urgency, value or stockout");
+        };
+        // Pages hold whole cards: a shipment (one truck) or a single recommendation. page, size and
+        // total count cards, so a truck's products are never split across two pages. stockout_date is
+        // when the product runs out at the destination, from the run that made the recommendation.
+        String cards = """
+                WITH filtered AS (
+                    SELECT r.*, COALESCE(r.shipment_id, r.recommendation_id) AS card,
+                        r.quantity * r.unit_cost + COALESCE(r.freight_cost, 0) AS line_value,
+                        ra.projected_stockout_date AS stockout_date
+                    FROM app.recommendation r
+                    LEFT JOIN app.risk_assessment ra
+                        ON ra.run_id = r.run_id AND ra.sku = r.sku AND ra.warehouse_id = r.warehouse_id
+                    WHERE r.status IN (:statuses)
+                      AND (CAST(:kind AS text) IS NULL OR r.kind = :kind)
+                      AND (CAST(:warehouseId AS text) IS NULL
+                           OR r.warehouse_id = :warehouseId OR r.source_warehouse_id = :warehouseId)
+                ), cards AS (
+                    SELECT card,
+                        min(CASE risk_level WHEN 'HIGH' THEN 0 WHEN 'MEDIUM' THEN 1 ELSE 2 END) AS risk_rank,
+                        sum(line_value) AS card_value,
+                        min(stockout_date) AS card_stockout
+                    FROM filtered
+                    GROUP BY card
+                    HAVING CAST(:sku AS text) IS NULL OR bool_or(sku = :sku)
+                )
                 """;
-        long total = jdbc.sql("SELECT count(*) FROM app.recommendation " + filter)
+        long total = jdbc.sql(cards + "SELECT count(*) FROM cards")
                 .param("statuses", statuses)
                 .param("kind", blankToNull(kind))
                 .param("warehouseId", blankToNull(warehouseId))
+                .param("sku", blankToNull(sku))
                 .query(Long.class)
                 .single();
-        List<Map<String, Object>> items = jdbc.sql("""
+        List<Map<String, Object>> items = jdbc.sql(cards + """
+                , page_cards AS (
+                    SELECT * FROM cards ORDER BY %s, card OFFSET :offset LIMIT :size
+                )
                 SELECT r.recommendation_id AS "recommendationId", r.kind, r.sku,
                     p.product_name AS "productName", r.warehouse_id AS "warehouseId",
                     r.source_warehouse_id AS "sourceWarehouseId", r.supplier_id AS "supplierId",
-                    r.quantity, r.unit_cost AS "unitCost",
-                    (r.quantity * r.unit_cost + COALESCE(r.freight_cost, 0)) AS "totalValue",
+                    r.quantity, r.unit_cost AS "unitCost", r.line_value AS "totalValue",
                     r.freight_cost AS "freightCost", r.distance_miles AS "distanceMiles",
                     r.lead_days AS "leadDays", r.expected_arrival AS "expectedArrival",
                     r.risk_level AS "riskLevel", r.reason, r.status, r.endorsed_by AS "endorsedBy",
-                    r.decided_by AS "decidedBy", r.version
-                FROM app.recommendation r JOIN core.dim_product p ON p.sku = r.sku
-                """ + filter
-                        + " ORDER BY CASE r.risk_level WHEN 'HIGH' THEN 0 WHEN 'MEDIUM' THEN 1 ELSE 2 END,"
-                        + " (r.quantity * r.unit_cost + COALESCE(r.freight_cost, 0)) DESC,"
-                        + " r.created_at OFFSET :offset LIMIT :size")
+                    r.decided_by AS "decidedBy", r.version, r.shipment_id AS "shipmentId",
+                    r.stockout_date AS "stockoutDate"
+                FROM filtered r
+                JOIN page_cards c ON c.card = r.card
+                JOIN core.dim_product p ON p.sku = r.sku
+                ORDER BY %s, c.card, r.line_value DESC, r.created_at
+                """.formatted(order, order))
                 .param("statuses", statuses)
                 .param("kind", blankToNull(kind))
                 .param("warehouseId", blankToNull(warehouseId))
+                .param("sku", blankToNull(sku))
                 .param("offset", (long) page * size)
                 .param("size", size)
-                .query((rs, row) -> recommendationRow(rs))
+                .query((rs, row) -> {
+                    Map<String, Object> item = recommendationRow(rs);
+                    item.put("stockoutDate", rs.getObject("stockoutDate"));
+                    return item;
+                })
                 .list();
         return PageResponse.of(items, page, size, total);
     }
@@ -102,8 +137,10 @@ public class RecommendationService {
     }
 
     @Transactional
-    public Map<String, Object> approve(UUID id, long expectedVersion, String comment, Integer requestedQuantity) {
-        var current = lock(id);
+    public Map<String, Object> approve(
+            UUID id, long expectedVersion, String comment, Integer requestedQuantity, List<UUID> lineIds) {
+        List<Map<String, Object>> shipment = lockShipment(id);
+        var current = shipment.stream().filter(line -> id.equals(line.get("recommendationId"))).findFirst().orElseThrow();
         validateVersion(current, expectedVersion);
         Actor actor = Actor.current();
         if (actor.hasRole("ADMIN")) {
@@ -115,9 +152,16 @@ public class RecommendationService {
             throw new ApiException(org.springframework.http.HttpStatus.FORBIDDEN, "Forbidden", "a planner or supply manager role is required");
         }
         String from = String.valueOf(current.get("status"));
-        ensureOpen(from);
+        ensureShipmentOpen(shipment, from, expectedVersion);
+        List<Map<String, Object>> lines = selectLines(shipment, lineIds);
+        if (!lines.contains(current)) {
+            current = lines.get(0);
+        }
         if (requestedQuantity != null && !manager) {
             throw new ApiException(org.springframework.http.HttpStatus.FORBIDDEN, "Forbidden", "only a supply manager can change the quantity");
+        }
+        if (requestedQuantity != null && lines.size() > 1) {
+            throw ApiException.badRequest("quantities cannot be changed on a shipment with several products; reject it instead");
         }
         if ("PENDING_MANAGER".equals(from) && !manager) {
             throw new ApiException(org.springframework.http.HttpStatus.FORBIDDEN, "Forbidden", "this order is above the planner limit and needs a supply manager");
@@ -130,11 +174,13 @@ public class RecommendationService {
         if (quantity <= 0) {
             throw ApiException.badRequest("quantity must be greater than zero");
         }
-        BigDecimal unitCost = (BigDecimal) current.get("unitCost");
-        BigDecimal freight = current.get("freightCost") == null
-                ? BigDecimal.ZERO
-                : (BigDecimal) current.get("freightCost");
-        BigDecimal value = unitCost.multiply(BigDecimal.valueOf(quantity)).add(freight);
+        List<BigDecimal> lineValues = new java.util.ArrayList<>();
+        for (Map<String, Object> line : lines) {
+            int lineQuantity = line == current ? quantity : ((Number) line.get("quantity")).intValue();
+            BigDecimal freight = line.get("freightCost") == null ? BigDecimal.ZERO : (BigDecimal) line.get("freightCost");
+            lineValues.add(((BigDecimal) line.get("unitCost")).multiply(BigDecimal.valueOf(lineQuantity)).add(freight));
+        }
+        BigDecimal value = lineValues.stream().reduce(BigDecimal.ZERO, BigDecimal::add);
         BigDecimal plannerLimit = jdbc.sql("SELECT value FROM app.setting WHERE key = 'planner_limit_usd'")
                 .query(BigDecimal.class)
                 .optional()
@@ -145,20 +191,23 @@ public class RecommendationService {
                 : String.valueOf(current.get("endorsedBy"));
         String decidedBy = "APPROVED".equals(to) ? actor.username() : null;
         long version = expectedVersion + 1;
+        List<UUID> ids = lines.stream().map(line -> (UUID) line.get("recommendationId")).toList();
         int changed = jdbc.sql("""
                 UPDATE app.recommendation
-                SET status = :status, quantity = :quantity, endorsed_by = :endorsedBy,
-                    decided_by = :decidedBy, version = version + 1, updated_at = now()
-                WHERE recommendation_id = :id AND version = :version
+                SET status = :status,
+                    quantity = CASE WHEN recommendation_id = :id THEN :quantity ELSE quantity END,
+                    endorsed_by = :endorsedBy, decided_by = :decidedBy, version = version + 1, updated_at = now()
+                WHERE recommendation_id IN (:ids) AND version = :version
                 """)
                 .param("status", to)
+                .param("id", current.get("recommendationId"))
                 .param("quantity", quantity)
                 .param("endorsedBy", endorsedBy)
                 .param("decidedBy", decidedBy)
-                .param("id", id)
+                .param("ids", ids)
                 .param("version", expectedVersion)
                 .update();
-        if (changed != 1) {
+        if (changed != lines.size()) {
             throw ApiException.preconditionFailed("recommendation changed; reload and try again");
         }
         String orderId = null;
@@ -167,88 +216,190 @@ public class RecommendationService {
             String sequence = "TRANSFER".equals(current.get("kind")) ? "app.transfer_order_number" : "app.purchase_order_number";
             long number = jdbc.sql("SELECT nextval('" + sequence + "')").query(Long.class).single();
             orderId = prefix + "-" + String.format("%06d", number);
-            jdbc.sql("""
-                    INSERT INTO app.draft_order
-                        (order_id, kind, recommendation_id, sku, warehouse_id, source_warehouse_id,
-                         supplier_id, quantity, total_value, freight_cost, expected_arrival, created_by)
-                    VALUES (:orderId, :kind, :recommendationId, :sku, :warehouseId, :sourceWarehouseId,
-                            :supplierId, :quantity, :totalValue, :freightCost, :expectedArrival, :actor)
-                    """)
-                    .param("orderId", orderId)
-                    .param("kind", "TRANSFER".equals(current.get("kind")) ? "TRANSFER" : "PURCHASE")
-                    .param("recommendationId", id)
-                    .param("sku", current.get("sku"))
-                    .param("warehouseId", current.get("warehouseId"))
-                    .param("sourceWarehouseId", current.get("sourceWarehouseId"))
-                    .param("supplierId", current.get("supplierId"))
-                    .param("quantity", quantity)
-                    .param("totalValue", value)
-                    .param("freightCost", freight)
-                    .param("expectedArrival", current.get("expectedArrival"))
-                    .param("actor", actor.username())
-                    .update();
+            for (int i = 0; i < lines.size(); i++) {
+                Map<String, Object> line = lines.get(i);
+                jdbc.sql("""
+                        INSERT INTO app.draft_order
+                            (order_id, line_no, kind, recommendation_id, sku, warehouse_id, source_warehouse_id,
+                             supplier_id, quantity, total_value, freight_cost, expected_arrival, created_by)
+                        VALUES (:orderId, :lineNo, :kind, :recommendationId, :sku, :warehouseId, :sourceWarehouseId,
+                                :supplierId, :quantity, :totalValue, :freightCost, :expectedArrival, :actor)
+                        """)
+                        .param("orderId", orderId)
+                        .param("lineNo", i + 1)
+                        .param("kind", "TRANSFER".equals(line.get("kind")) ? "TRANSFER" : "PURCHASE")
+                        .param("recommendationId", line.get("recommendationId"))
+                        .param("sku", line.get("sku"))
+                        .param("warehouseId", line.get("warehouseId"))
+                        .param("sourceWarehouseId", line.get("sourceWarehouseId"))
+                        .param("supplierId", line.get("supplierId"))
+                        .param("quantity", line == current ? quantity : ((Number) line.get("quantity")).intValue())
+                        .param("totalValue", lineValues.get(i))
+                        .param("freightCost", line.get("freightCost") == null ? BigDecimal.ZERO : line.get("freightCost"))
+                        .param("expectedArrival", line.get("expectedArrival"))
+                        .param("actor", actor.username())
+                        .update();
+            }
         }
-        recordEvent(id, from, to, actor, comment, previousQuantity, quantity);
-        Map<String, Object> before = state(current);
-        var after = new java.util.LinkedHashMap<String, Object>();
-        after.put("status", to);
-        after.put("quantity", quantity);
-        after.put("totalValue", value);
-        after.put("endorsedBy", endorsedBy);
-        after.put("decidedBy", decidedBy);
-        after.put("version", version);
-        after.put("draftOrderId", orderId);
-        after.put("comment", comment);
         String action = "PENDING_MANAGER".equals(to)
                 ? "RECOMMENDATION_ENDORSED"
                 : requestedQuantity != null && quantity != previousQuantity
                         ? "RECOMMENDATION_OVERRIDDEN"
                         : "RECOMMENDATION_APPROVED";
-        audit.record(action, "recommendation", id.toString(), before, after);
+        for (int i = 0; i < lines.size(); i++) {
+            Map<String, Object> line = lines.get(i);
+            UUID lineId = (UUID) line.get("recommendationId");
+            int before = ((Number) line.get("quantity")).intValue();
+            int after = line == current ? quantity : before;
+            recordEvent(lineId, from, to, actor, comment, before, after);
+            var afterState = new java.util.LinkedHashMap<String, Object>();
+            afterState.put("status", to);
+            afterState.put("quantity", after);
+            afterState.put("totalValue", lineValues.get(i));
+            afterState.put("endorsedBy", endorsedBy);
+            afterState.put("decidedBy", decidedBy);
+            afterState.put("version", version);
+            afterState.put("draftOrderId", orderId);
+            afterState.put("shipmentId", line.get("shipmentId"));
+            afterState.put("shipmentValue", value);
+            afterState.put("comment", comment);
+            audit.record(action, "recommendation", lineId.toString(), state(line), afterState);
+        }
         var result = new java.util.LinkedHashMap<String, Object>();
-        result.put("recommendation", find(id, false));
+        result.put("recommendation", find((UUID) current.get("recommendationId"), false));
         result.put("draftOrderId", orderId);
+        result.put("shipmentLines", lines.size());
+        result.put("deferredLines", shipment.size() - lines.size());
         return result;
     }
 
     @Transactional
-    public Map<String, Object> reject(UUID id, long expectedVersion, String comment) {
+    public Map<String, Object> reject(UUID id, long expectedVersion, String comment, List<UUID> lineIds) {
         if (comment == null || comment.isBlank()) {
             throw ApiException.badRequest("comment must not be blank");
         }
-        var current = lock(id);
+        List<Map<String, Object>> shipment = lockShipment(id);
+        var current = shipment.stream().filter(line -> id.equals(line.get("recommendationId"))).findFirst().orElseThrow();
         validateVersion(current, expectedVersion);
         Actor actor = Actor.current();
         if (!actor.hasRole("PLANNER") && !actor.hasRole("SUPPLY_MANAGER")) {
             throw new ApiException(org.springframework.http.HttpStatus.FORBIDDEN, "Forbidden", "a planner or supply manager role is required");
         }
         String from = String.valueOf(current.get("status"));
-        ensureOpen(from);
+        ensureShipmentOpen(shipment, from, expectedVersion);
         if ("PENDING_MANAGER".equals(from) && !actor.hasRole("SUPPLY_MANAGER")) {
             throw new ApiException(org.springframework.http.HttpStatus.FORBIDDEN, "Forbidden", "only a supply manager can reject an endorsed order");
         }
-        jdbc.sql("""
+        List<Map<String, Object>> lines = selectLines(shipment, lineIds);
+        if (!lines.contains(current)) {
+            current = lines.get(0);
+        }
+        List<UUID> ids = lines.stream().map(line -> (UUID) line.get("recommendationId")).toList();
+        int changed = jdbc.sql("""
                 UPDATE app.recommendation SET status = 'REJECTED', decided_by = :actor,
                     version = version + 1, updated_at = now()
-                WHERE recommendation_id = :id AND version = :version
+                WHERE recommendation_id IN (:ids) AND version = :version
                 """)
                 .param("actor", actor.username())
-                .param("id", id)
+                .param("ids", ids)
                 .param("version", expectedVersion)
                 .update();
-        int quantity = ((Number) current.get("quantity")).intValue();
-        recordEvent(id, from, "REJECTED", actor, comment, quantity, quantity);
-        Map<String, Object> after = Map.of(
-                "status", "REJECTED",
-                "quantity", quantity,
-                "version", expectedVersion + 1,
-                "decidedBy", actor.username(),
-                "comment", comment);
-        audit.record("RECOMMENDATION_REJECTED", "recommendation", id.toString(), state(current), after);
+        if (changed != lines.size()) {
+            throw ApiException.preconditionFailed("recommendation changed; reload and try again");
+        }
+        for (Map<String, Object> line : lines) {
+            UUID lineId = (UUID) line.get("recommendationId");
+            int quantity = ((Number) line.get("quantity")).intValue();
+            recordEvent(lineId, from, "REJECTED", actor, comment, quantity, quantity);
+            var after = new java.util.LinkedHashMap<String, Object>();
+            after.put("status", "REJECTED");
+            after.put("quantity", quantity);
+            after.put("version", expectedVersion + 1);
+            after.put("decidedBy", actor.username());
+            after.put("shipmentId", line.get("shipmentId"));
+            after.put("comment", comment);
+            audit.record("RECOMMENDATION_REJECTED", "recommendation", lineId.toString(), state(line), after);
+        }
         var result = new java.util.LinkedHashMap<String, Object>();
-        result.put("recommendation", find(id, false));
+        result.put("recommendation", find((UUID) current.get("recommendationId"), false));
         result.put("draftOrderId", null);
+        result.put("shipmentLines", lines.size());
+        result.put("deferredLines", shipment.size() - lines.size());
         return result;
+    }
+
+    /**
+     * Picks the products of a shipment that this decision covers. The rest split off into a new shipment that
+     * stays waiting for a later decision. Each part will need its own truck, so each pays the truck's full
+     * freight, split across its products by units.
+     */
+    private List<Map<String, Object>> selectLines(List<Map<String, Object>> shipment, List<UUID> lineIds) {
+        if (lineIds == null || lineIds.isEmpty()) {
+            return shipment;
+        }
+        var wanted = new java.util.HashSet<>(lineIds);
+        List<Map<String, Object>> selected = shipment.stream()
+                .filter(line -> wanted.contains(line.get("recommendationId")))
+                .toList();
+        if (selected.size() != wanted.size()) {
+            throw ApiException.badRequest("lineIds must name products of this shipment");
+        }
+        if (selected.size() == shipment.size()) {
+            return shipment;
+        }
+        List<Map<String, Object>> deferred = shipment.stream()
+                .filter(line -> !wanted.contains(line.get("recommendationId")))
+                .toList();
+        BigDecimal truck = shipment.stream()
+                .map(line -> line.get("freightCost") == null ? BigDecimal.ZERO : (BigDecimal) line.get("freightCost"))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        List<Map<String, Object>> deferredBefore = deferred.stream().map(this::state).toList();
+        splitFreight(selected, truck);
+        splitFreight(deferred, truck);
+        for (Map<String, Object> line : selected) {
+            jdbc.sql("UPDATE app.recommendation SET freight_cost = :freight, updated_at = now() WHERE recommendation_id = :id")
+                    .param("freight", line.get("freightCost"))
+                    .param("id", line.get("recommendationId"))
+                    .update();
+        }
+        UUID laterShipment = UUID.randomUUID();
+        for (int i = 0; i < deferred.size(); i++) {
+            Map<String, Object> line = deferred.get(i);
+            jdbc.sql("""
+                    UPDATE app.recommendation
+                    SET freight_cost = :freight, shipment_id = :shipmentId, version = version + 1, updated_at = now()
+                    WHERE recommendation_id = :id
+                    """)
+                    .param("freight", line.get("freightCost"))
+                    .param("shipmentId", laterShipment)
+                    .param("id", line.get("recommendationId"))
+                    .update();
+            var after = new java.util.LinkedHashMap<String, Object>(state(line));
+            after.put("version", ((Number) line.get("version")).longValue() + 1);
+            after.put("freightCost", line.get("freightCost"));
+            after.put("shipmentId", laterShipment);
+            audit.record("SHIPMENT_SPLIT", "recommendation", line.get("recommendationId").toString(),
+                    deferredBefore.get(i), after);
+        }
+        return selected;
+    }
+
+    /** Shares one truck's freight across lines by units; the last line takes the rounding remainder. */
+    private static void splitFreight(List<Map<String, Object>> lines, BigDecimal truck) {
+        long units = lines.stream().mapToLong(line -> ((Number) line.get("quantity")).longValue()).sum();
+        BigDecimal allocated = BigDecimal.ZERO;
+        for (int i = 0; i < lines.size(); i++) {
+            Map<String, Object> line = lines.get(i);
+            BigDecimal share = i == lines.size() - 1 || units == 0
+                    ? truck.subtract(allocated)
+                    : truck.multiply(BigDecimal.valueOf(((Number) line.get("quantity")).longValue()))
+                            .divide(BigDecimal.valueOf(units), 2, java.math.RoundingMode.HALF_UP);
+            allocated = allocated.add(share);
+            line.put("freightCost", share);
+            BigDecimal goods = ((BigDecimal) line.get("unitCost"))
+                    .multiply(BigDecimal.valueOf(((Number) line.get("quantity")).longValue()));
+            line.put("totalValue", goods.add(share));
+        }
     }
 
     public long version(UUID id) {
@@ -259,8 +410,9 @@ public class RecommendationService {
                 .orElseThrow(() -> ApiException.notFound("recommendation " + id + " was not found"));
     }
 
-    private java.util.Map<String, Object> lock(UUID id) {
-        return jdbc.sql("""
+    /** Locks the recommendation and every other line of its shipment, always in id order to avoid deadlocks. */
+    private List<Map<String, Object>> lockShipment(UUID id) {
+        List<Map<String, Object>> lines = jdbc.sql("""
                 SELECT r.recommendation_id AS "recommendationId", r.run_id AS "runId", r.kind, r.sku,
                     p.product_name AS "productName", r.warehouse_id AS "warehouseId",
                     r.source_warehouse_id AS "sourceWarehouseId", r.supplier_id AS "supplierId",
@@ -268,14 +420,21 @@ public class RecommendationService {
                     r.distance_miles AS "distanceMiles", r.lead_days AS "leadDays",
                     r.expected_arrival AS "expectedArrival", r.risk_level AS "riskLevel",
                     r.reason, r.status, r.endorsed_by AS "endorsedBy", r.decided_by AS "decidedBy",
-                    r.version, (r.quantity * r.unit_cost + COALESCE(r.freight_cost, 0)) AS "totalValue"
+                    r.version, (r.quantity * r.unit_cost + COALESCE(r.freight_cost, 0)) AS "totalValue",
+                    r.shipment_id AS "shipmentId"
                 FROM app.recommendation r JOIN core.dim_product p ON p.sku = r.sku
-                WHERE r.recommendation_id = :id FOR UPDATE OF r
+                WHERE r.recommendation_id = :id
+                   OR r.shipment_id = (SELECT shipment_id FROM app.recommendation WHERE recommendation_id = :id)
+                ORDER BY r.recommendation_id
+                FOR UPDATE OF r
                 """)
                 .param("id", id)
                 .query((rs, row) -> recommendationRow(rs))
-                .optional()
-                .orElseThrow(() -> ApiException.notFound("recommendation " + id + " was not found"));
+                .list();
+        if (lines.isEmpty()) {
+            throw ApiException.notFound("recommendation " + id + " was not found");
+        }
+        return lines;
     }
 
     private Map<String, Object> find(UUID id, boolean forUpdate) {
@@ -288,7 +447,8 @@ public class RecommendationService {
                     r.distance_miles AS "distanceMiles", r.lead_days AS "leadDays",
                     r.expected_arrival AS "expectedArrival", r.risk_level AS "riskLevel",
                     r.reason, r.status, r.endorsed_by AS "endorsedBy", r.decided_by AS "decidedBy",
-                    r.version, (r.quantity * r.unit_cost + COALESCE(r.freight_cost, 0)) AS "totalValue"
+                    r.version, (r.quantity * r.unit_cost + COALESCE(r.freight_cost, 0)) AS "totalValue",
+                    r.shipment_id AS "shipmentId"
                 FROM app.recommendation r JOIN core.dim_product p ON p.sku = r.sku
                 WHERE r.recommendation_id = :id
                 """ + suffix)
@@ -303,7 +463,7 @@ public class RecommendationService {
         for (String column : List.of("recommendationId", "kind", "sku", "productName", "warehouseId",
                 "sourceWarehouseId", "supplierId", "quantity", "unitCost", "totalValue", "freightCost",
                 "distanceMiles", "leadDays", "expectedArrival", "riskLevel", "reason", "status",
-                "endorsedBy", "decidedBy", "version")) {
+                "endorsedBy", "decidedBy", "version", "shipmentId")) {
             result.put(column, rs.getObject(column));
         }
         return result;
@@ -331,6 +491,15 @@ public class RecommendationService {
         if (((Number) current.get("version")).longValue() != expectedVersion) {
             throw ApiException.preconditionFailed("recommendation changed since version "
                     + expectedVersion + "; reload and try again");
+        }
+    }
+
+    private void ensureShipmentOpen(List<Map<String, Object>> lines, String status, long expectedVersion) {
+        ensureOpen(status);
+        for (Map<String, Object> line : lines) {
+            if (!status.equals(line.get("status")) || ((Number) line.get("version")).longValue() != expectedVersion) {
+                throw ApiException.preconditionFailed("the shipment changed; reload and try again");
+            }
         }
     }
 

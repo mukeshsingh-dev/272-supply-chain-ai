@@ -360,6 +360,244 @@ class PlatformApiIntegrationTest {
         org.junit.jupiter.api.Assertions.assertEquals(1, ((Number) rows.get(0).get("pendingOutbound")).intValue());
     }
 
+    @Test
+    void approvingOneLineApprovesTheWholeShipmentAsOneOrder() throws Exception {
+        UUID[] lines = createShipment(300, 200);
+
+        mockMvc.perform(approveAs(lines[0], "pat.planner", "PLANNER", "\"1\"", "{\"comment\":\"one truck\"}"))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        "$.draftOrderId").value(org.hamcrest.Matchers.startsWith("DTO-")))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        "$.shipmentLines").value(2));
+
+        for (UUID line : lines) {
+            org.junit.jupiter.api.Assertions.assertEquals("APPROVED", jdbc.queryForObject(
+                    "SELECT status FROM app.recommendation WHERE recommendation_id = ?", String.class, line));
+        }
+        org.junit.jupiter.api.Assertions.assertEquals(1, jdbc.queryForObject(
+                "SELECT count(DISTINCT order_id) FROM app.draft_order WHERE recommendation_id IN (?, ?)",
+                Integer.class, lines[0], lines[1]));
+        org.junit.jupiter.api.Assertions.assertEquals(2, jdbc.queryForObject(
+                "SELECT count(*) FROM app.draft_order WHERE recommendation_id IN (?, ?)",
+                Integer.class, lines[0], lines[1]));
+    }
+
+    @Test
+    void shipmentTotalDecidesWhetherAManagerIsNeeded() throws Exception {
+        UUID[] lines = createShipment(600, 600);
+
+        mockMvc.perform(approveAs(lines[1], "pat.planner", "PLANNER", "\"1\"", "{}"))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        "$.recommendation.status").value("PENDING_MANAGER"));
+        org.junit.jupiter.api.Assertions.assertEquals(2, jdbc.queryForObject(
+                "SELECT count(*) FROM app.recommendation WHERE recommendation_id IN (?, ?) AND status = 'PENDING_MANAGER'",
+                Integer.class, lines[0], lines[1]));
+
+        mockMvc.perform(approveAs(lines[0], "max.manager", "SUPPLY_MANAGER", "\"2\"", "{}"))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        "$.recommendation.status").value("APPROVED"));
+        org.junit.jupiter.api.Assertions.assertEquals(2, jdbc.queryForObject(
+                "SELECT count(*) FROM app.draft_order WHERE recommendation_id IN (?, ?)",
+                Integer.class, lines[0], lines[1]));
+    }
+
+    @Test
+    void rejectingOneLineRejectsTheWholeShipment() throws Exception {
+        UUID[] lines = createShipment(10, 10);
+
+        mockMvc.perform(post("/api/v1/recommendations/{id}/reject", lines[0])
+                        .with(jwt().jwt(jwt -> jwt.claim("preferred_username", "pat.planner"))
+                                .authorities(new SimpleGrantedAuthority("ROLE_PLANNER")))
+                        .header("If-Match", "\"1\"")
+                        .header("Idempotency-Key", "reject-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"comment\":\"no truck this week\"}"))
+                .andExpect(status().isOk());
+
+        org.junit.jupiter.api.Assertions.assertEquals(2, jdbc.queryForObject(
+                "SELECT count(*) FROM app.recommendation WHERE recommendation_id IN (?, ?) AND status = 'REJECTED'",
+                Integer.class, lines[0], lines[1]));
+    }
+
+    @Test
+    void approvingTickedLinesLeavesTheRestWaitingOnTheirOwnTruck() throws Exception {
+        UUID[] lines = createShipment(300, 100);
+
+        mockMvc.perform(approveAs(lines[0], "pat.planner", "PLANNER", "\"1\"",
+                        "{\"lineIds\":[\"" + lines[0] + "\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        "$.recommendation.status").value("APPROVED"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        "$.shipmentLines").value(1))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        "$.deferredLines").value(1));
+
+        Map<String, Object> approved = jdbc.queryForMap(
+                "SELECT status, freight_cost, shipment_id FROM app.recommendation WHERE recommendation_id = ?", lines[0]);
+        Map<String, Object> waiting = jdbc.queryForMap(
+                "SELECT status, freight_cost, shipment_id, version FROM app.recommendation WHERE recommendation_id = ?",
+                lines[1]);
+        org.junit.jupiter.api.Assertions.assertEquals("PENDING_REVIEW", waiting.get("status"));
+        org.junit.jupiter.api.Assertions.assertEquals(2L, ((Number) waiting.get("version")).longValue());
+        org.junit.jupiter.api.Assertions.assertNotEquals(approved.get("shipment_id"), waiting.get("shipment_id"));
+        // Each part now needs its own truck, so each pays the whole 50.00 freight.
+        org.junit.jupiter.api.Assertions.assertEquals(0, new java.math.BigDecimal("50.00")
+                .compareTo((java.math.BigDecimal) approved.get("freight_cost")));
+        org.junit.jupiter.api.Assertions.assertEquals(0, new java.math.BigDecimal("50.00")
+                .compareTo((java.math.BigDecimal) waiting.get("freight_cost")));
+        org.junit.jupiter.api.Assertions.assertEquals(1, jdbc.queryForObject(
+                "SELECT count(*) FROM app.draft_order WHERE recommendation_id IN (?, ?)",
+                Integer.class, lines[0], lines[1]));
+
+        mockMvc.perform(approveAs(lines[1], "pat.planner", "PLANNER", "\"2\"", "{}"))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        "$.recommendation.status").value("APPROVED"));
+    }
+
+    @Test
+    void rejectingTickedLinesLeavesTheRestWaiting() throws Exception {
+        UUID[] lines = createShipment(10, 10);
+
+        mockMvc.perform(post("/api/v1/recommendations/{id}/reject", lines[0])
+                        .with(jwt().jwt(jwt -> jwt.claim("preferred_username", "pat.planner"))
+                                .authorities(new SimpleGrantedAuthority("ROLE_PLANNER")))
+                        .header("If-Match", "\"1\"")
+                        .header("Idempotency-Key", "reject-" + UUID.randomUUID())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"comment\":\"not needed\",\"lineIds\":[\"" + lines[1] + "\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        "$.recommendation.status").value("REJECTED"));
+
+        org.junit.jupiter.api.Assertions.assertEquals("PENDING_REVIEW", jdbc.queryForObject(
+                "SELECT status FROM app.recommendation WHERE recommendation_id = ?", String.class, lines[0]));
+        org.junit.jupiter.api.Assertions.assertEquals("REJECTED", jdbc.queryForObject(
+                "SELECT status FROM app.recommendation WHERE recommendation_id = ?", String.class, lines[1]));
+    }
+
+    @Test
+    void pagesHoldWholeTrucks() throws Exception {
+        UUID[] lines = createShipment(10, 10);
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        java.util.function.IntFunction<com.fasterxml.jackson.databind.JsonNode> page = number -> {
+            try {
+                String body = mockMvc.perform(get("/api/v1/recommendations")
+                                .param("page", String.valueOf(number))
+                                .param("size", "1")
+                                .with(jwt().jwt(jwt -> jwt.claim("preferred_username", "pat.planner"))
+                                        .authorities(new SimpleGrantedAuthority("ROLE_PLANNER"))))
+                        .andExpect(status().isOk())
+                        .andReturn().getResponse().getContentAsString();
+                return mapper.readTree(body);
+            } catch (Exception exception) {
+                throw new IllegalStateException(exception);
+            }
+        };
+
+        long total = page.apply(0).get("total").asLong();
+        var cards = new java.util.HashSet<String>();
+        boolean sawShipment = false;
+        for (int number = 0; number < total; number++) {
+            var items = page.apply(number).get("items");
+            var keys = new java.util.HashSet<String>();
+            for (var item : items) {
+                keys.add(item.get("shipmentId").isNull() ? item.get("recommendationId").asText() : item.get("shipmentId").asText());
+                if (item.get("recommendationId").asText().equals(lines[0].toString())) {
+                    org.junit.jupiter.api.Assertions.assertEquals(2, items.size(), "both products of the truck share a page");
+                    sawShipment = true;
+                }
+            }
+            org.junit.jupiter.api.Assertions.assertEquals(1, keys.size(), "a page of size 1 holds exactly one card");
+            cards.addAll(keys);
+        }
+        org.junit.jupiter.api.Assertions.assertEquals(total, cards.size());
+        org.junit.jupiter.api.Assertions.assertTrue(sawShipment);
+    }
+
+    @Test
+    void inboxSortsCardsByValueAndFiltersBySku() throws Exception {
+        createShipment(10, 10);
+        createShipment(500, 400);
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        String body = mockMvc.perform(get("/api/v1/recommendations")
+                        .param("sort", "value")
+                        .param("sku", "TEST-0001")
+                        .param("size", "500")
+                        .with(jwt().jwt(jwt -> jwt.claim("preferred_username", "pat.planner"))
+                                .authorities(new SimpleGrantedAuthority("ROLE_PLANNER"))))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString();
+        var items = mapper.readTree(body).get("items");
+        org.junit.jupiter.api.Assertions.assertTrue(items.size() >= 4);
+        var cardValues = new java.util.LinkedHashMap<String, Double>();
+        for (var item : items) {
+            org.junit.jupiter.api.Assertions.assertEquals("TEST-0001", item.get("sku").asText());
+            org.junit.jupiter.api.Assertions.assertTrue(item.has("stockoutDate"));
+            String card = item.get("shipmentId").isNull() ? item.get("recommendationId").asText() : item.get("shipmentId").asText();
+            cardValues.merge(card, item.get("totalValue").asDouble(), Double::sum);
+        }
+        double previous = Double.MAX_VALUE;
+        for (double value : cardValues.values()) {
+            org.junit.jupiter.api.Assertions.assertTrue(value <= previous + 0.001, "cards come highest value first");
+            previous = value;
+        }
+
+        mockMvc.perform(get("/api/v1/recommendations").param("sort", "cheapest")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_PLANNER"))))
+                .andExpect(status().isBadRequest());
+        mockMvc.perform(get("/api/v1/risks").param("sort", "cover")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_PLANNER"))))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/v1/risks").param("sort", "bogus")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_PLANNER"))))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void lineIdsMustBelongToTheShipment() throws Exception {
+        UUID[] lines = createShipment(10, 10);
+
+        mockMvc.perform(approveAs(lines[0], "pat.planner", "PLANNER", "\"1\"",
+                        "{\"lineIds\":[\"" + UUID.randomUUID() + "\"]}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void quantityCannotBeChangedOnAShipmentWithSeveralProducts() throws Exception {
+        UUID[] lines = createShipment(10, 10);
+
+        mockMvc.perform(approveAs(lines[0], "max.manager", "SUPPLY_MANAGER", "\"1\"", "{\"quantity\":5}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    private UUID[] createShipment(int firstQuantity, int secondQuantity) {
+        UUID runId = UUID.randomUUID();
+        UUID shipmentId = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO app.optimization_run
+                    (run_id, as_of_date, model_version, status, requested_by)
+                VALUES (?, '2025-12-31', 'model-test', 'SUCCEEDED', 'test')
+                """, runId);
+        UUID[] lines = {UUID.randomUUID(), UUID.randomUUID()};
+        int[] quantities = {firstQuantity, secondQuantity};
+        for (int i = 0; i < lines.length; i++) {
+            jdbc.update("""
+                    INSERT INTO app.recommendation
+                        (recommendation_id, run_id, kind, sku, warehouse_id, source_warehouse_id,
+                         quantity, unit_cost, freight_cost, distance_miles, lead_days,
+                         expected_arrival, risk_level, reason, status, version, shipment_id)
+                    VALUES (?, ?, 'TRANSFER', 'TEST-0001', 'WH-TEST', 'WH-TEST',
+                            ?, 10, 25, 100, 2, '2026-01-02', 'HIGH', 'Test shipment', 'PENDING_REVIEW', 1, ?)
+                    """, lines[i], runId, quantities[i], shipmentId);
+        }
+        return lines;
+    }
+
     private void createTransfer(UUID runId, String source, String destination) {
         jdbc.update("""
                 INSERT INTO app.recommendation

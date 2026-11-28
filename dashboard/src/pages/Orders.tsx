@@ -66,9 +66,14 @@ export function Orders() {
               </thead>
               <tbody>
                 {orders.data.items.map((o) => (
-                  <tr key={o.orderId}>
+                  <tr key={`${o.orderId}-${o.lineNo ?? 1}`}>
                     <td>
-                      <div className="mono cell-title">{o.orderId}</div>
+                      <div className="mono cell-title">
+                        {o.orderId}
+                        {orders.data.items.filter((other) => other.orderId === o.orderId).length > 1 && (
+                          <span className="muted"> · line {o.lineNo ?? 1}</span>
+                        )}
+                      </div>
                       <span className={`chip ${o.kind === "TRANSFER" ? "accent" : "neutral"}`}>{o.kind === "TRANSFER" ? "Transfer" : "Purchase"}</span>
                     </td>
                     <td>

@@ -52,17 +52,18 @@ export const api = {
     signal?: AbortSignal,
   ) => get<Page<Recommendation>>(`/recommendations${query({ ...params })}`, signal),
   recommendation: (id: string, signal?: AbortSignal) => request<RecommendationDetail>(`/recommendations/${id}`, { signal }),
-  approve: (id: string, version: number, body: { comment?: string; quantity?: number }) =>
+  /** lineIds limits the decision to those products of a shipment; the rest stay waiting on a new truck. */
+  approve: (id: string, version: number, body: { comment?: string; quantity?: number; lineIds?: string[] }) =>
     request<Decision>(`/recommendations/${id}/approve`, {
       method: "POST",
       body,
       ifMatch: version,
       idempotencyKey: crypto.randomUUID(),
     }),
-  reject: (id: string, version: number, comment: string) =>
+  reject: (id: string, version: number, comment: string, lineIds?: string[]) =>
     request<Decision>(`/recommendations/${id}/reject`, {
       method: "POST",
-      body: { comment },
+      body: { comment, lineIds },
       ifMatch: version,
       idempotencyKey: crypto.randomUUID(),
     }),

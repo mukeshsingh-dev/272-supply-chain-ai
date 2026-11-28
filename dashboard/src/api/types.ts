@@ -158,6 +158,8 @@ export interface Recommendation {
   endorsedBy: string | null;
   decidedBy: string | null;
   version: number;
+  /** Transfers on the same route in one run share a truck; they are approved together. */
+  shipmentId?: string | null;
 }
 
 export interface RecommendationEvent {
@@ -180,10 +182,16 @@ export interface RecommendationDetail {
 export interface Decision {
   recommendation: Recommendation;
   draftOrderId: string | null;
+  /** Products this decision covered. */
+  shipmentLines?: number;
+  /** Products left waiting on a new truck. */
+  deferredLines?: number;
 }
 
 export interface DraftOrder {
   orderId: string;
+  /** Line within the order; a shipment's order has one line per product. */
+  lineNo?: number;
   kind: "PURCHASE" | "TRANSFER";
   recommendationId: string;
   sku: string;

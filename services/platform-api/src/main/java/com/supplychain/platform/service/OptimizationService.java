@@ -11,6 +11,7 @@ import java.sql.Array;
 import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +54,7 @@ public class OptimizationService {
         double safetyDays = setting("safety_days", 7);
         int overstockDays = (int) setting("overstock_days", 90);
         double freightRate = setting("freight_cost_per_mile", 1.25);
+        int highRiskLimit = (int) setting("high_risk_limit", 0);
         Map<CellKey, EvaluatedCell> evaluated = new LinkedHashMap<>();
         long high = 0;
         long medium = 0;
@@ -73,8 +75,13 @@ public class OptimizationService {
                     overstockDays,
                     1.65,
                     7));
-            EvaluatedCell result = new EvaluatedCell(cell, assessment);
-            evaluated.put(new CellKey(cell.sku(), cell.warehouseId()), result);
+            evaluated.put(new CellKey(cell.sku(), cell.warehouseId()), new EvaluatedCell(cell, assessment));
+        }
+        if (highRiskLimit > 0) {
+            limitHighRisks(evaluated, highRiskLimit);
+        }
+        for (EvaluatedCell result : evaluated.values()) {
+            RiskEngine.Assessment assessment = result.assessment();
             if ("HIGH".equals(assessment.riskLevel())) {
                 high++;
             } else if ("MEDIUM".equals(assessment.riskLevel())) {
@@ -128,7 +135,9 @@ public class OptimizationService {
         });
 
         int superseded = supersedePendingRecommendations();
-        List<NewRecommendation> recommendations = buildRecommendations(runId, evaluated, freightRate, asOfDate);
+        List<String> recommendedLevels = highRiskLimit > 0 ? List.of("HIGH") : List.of("HIGH", "MEDIUM");
+        List<NewRecommendation> recommendations =
+                buildRecommendations(runId, evaluated, freightRate, asOfDate, recommendedLevels);
         insertRecommendations(recommendations);
         long reorders = recommendations.stream().filter(value -> "REORDER".equals(value.kind())).count();
         long transfers = recommendations.stream().filter(value -> "TRANSFER".equals(value.kind())).count();
@@ -265,14 +274,18 @@ public class OptimizationService {
     }
 
     private List<NewRecommendation> buildRecommendations(
-            UUID runId, Map<CellKey, EvaluatedCell> cells, double freightRate, LocalDate asOfDate) {
+            UUID runId,
+            Map<CellKey, EvaluatedCell> cells,
+            double freightRate,
+            LocalDate asOfDate,
+            List<String> recommendedLevels) {
         List<NewRecommendation> result = new ArrayList<>();
         Map<String, List<EvaluatedCell>> bySku = cells.values().stream()
                 .collect(java.util.stream.Collectors.groupingBy(value -> value.cell().sku()));
         for (EvaluatedCell target : cells.values()) {
             RiskEngine.Assessment assessment = target.assessment();
             if (assessment.recommendedQuantity() <= 0
-                    || !List.of("HIGH", "MEDIUM").contains(assessment.riskLevel())) {
+                    || !recommendedLevels.contains(assessment.riskLevel())) {
                 continue;
             }
             Cell cell = target.cell();
@@ -312,7 +325,8 @@ public class OptimizationService {
                         transfer.transitDays(),
                         asOfDate.plusDays(transfer.transitDays()),
                         assessment.riskLevel(),
-                        "Transfer surplus stock to cover " + assessment.riskLevel().toLowerCase() + " risk"));
+                        "Transfer surplus stock to cover " + assessment.riskLevel().toLowerCase() + " risk",
+                        null));
             }
             int reorderQuantity = Math.max(0, assessment.recommendedQuantity() - transferred);
             if (reorderQuantity > 0) {
@@ -331,10 +345,51 @@ public class OptimizationService {
                         (int) Math.ceil(cell.leadTimeDays()),
                         asOfDate.plusDays((long) Math.ceil(cell.leadTimeDays())),
                         assessment.riskLevel(),
-                        "Reorder to cover " + assessment.riskLevel().toLowerCase() + " risk"));
+                        "Reorder to cover " + assessment.riskLevel().toLowerCase() + " risk",
+                        null));
             }
         }
-        return result;
+        return consolidateShipments(result);
+    }
+
+    /**
+     * Puts transfers that share a route (same source and destination warehouse) on one truck. Each route
+     * becomes a shipment that pays the truck's freight once, split across its products by units.
+     */
+    private static List<NewRecommendation> consolidateShipments(List<NewRecommendation> recommendations) {
+        Map<String, List<NewRecommendation>> byRoute = new LinkedHashMap<>();
+        for (NewRecommendation value : recommendations) {
+            if ("TRANSFER".equals(value.kind())) {
+                byRoute.computeIfAbsent(value.sourceWarehouseId() + ">" + value.warehouseId(), key -> new ArrayList<>())
+                        .add(value);
+            }
+        }
+        Map<UUID, NewRecommendation> replaced = new java.util.HashMap<>();
+        for (List<NewRecommendation> route : byRoute.values()) {
+            UUID shipmentId = UUID.randomUUID();
+            java.math.BigDecimal truck = java.math.BigDecimal.valueOf(route.get(0).freightCost())
+                    .setScale(2, java.math.RoundingMode.HALF_UP);
+            long units = route.stream().mapToLong(NewRecommendation::quantity).sum();
+            java.math.BigDecimal allocated = java.math.BigDecimal.ZERO;
+            for (int i = 0; i < route.size(); i++) {
+                NewRecommendation line = route.get(i);
+                java.math.BigDecimal share = i == route.size() - 1
+                        ? truck.subtract(allocated)
+                        : truck.multiply(java.math.BigDecimal.valueOf(line.quantity()))
+                                .divide(java.math.BigDecimal.valueOf(units), 2, java.math.RoundingMode.HALF_UP);
+                allocated = allocated.add(share);
+                String reason = route.size() == 1
+                        ? line.reason()
+                        : line.reason() + "; shares one truck with " + (route.size() - 1)
+                                + (route.size() == 2 ? " other product" : " other products");
+                replaced.put(line.id(), new NewRecommendation(
+                        line.id(), line.runId(), line.kind(), line.sku(), line.warehouseId(),
+                        line.sourceWarehouseId(), line.supplierId(), line.quantity(), line.unitCost(),
+                        share.doubleValue(), line.distanceMiles(), line.leadDays(), line.expectedArrival(),
+                        line.riskLevel(), reason, shipmentId));
+            }
+        }
+        return recommendations.stream().map(value -> replaced.getOrDefault(value.id(), value)).toList();
     }
 
     private int supersedePendingRecommendations() {
@@ -383,8 +438,8 @@ public class OptimizationService {
                 INSERT INTO app.recommendation
                     (recommendation_id, run_id, kind, sku, warehouse_id, source_warehouse_id, supplier_id,
                      quantity, unit_cost, freight_cost, distance_miles, lead_days, expected_arrival,
-                     risk_level, reason, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_REVIEW')
+                     risk_level, reason, shipment_id, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_REVIEW')
                 """, recommendations, 500, (statement, value) -> {
             statement.setObject(1, value.id());
             statement.setObject(2, value.runId());
@@ -401,7 +456,36 @@ public class OptimizationService {
             statement.setObject(13, value.expectedArrival());
             statement.setString(14, value.riskLevel());
             statement.setString(15, value.reason());
+            statement.setObject(16, value.shipmentId());
         });
+    }
+
+    /**
+     * Keeps only the {@code limit} most urgent high risks as HIGH: earliest projected stockout first, then the
+     * most demand value at risk. The rest become MEDIUM, so they stay visible without a suggestion each.
+     */
+    private static void limitHighRisks(Map<CellKey, EvaluatedCell> evaluated, int limit) {
+        List<Map.Entry<CellKey, EvaluatedCell>> ranked = evaluated.entrySet().stream()
+                .filter(entry -> "HIGH".equals(entry.getValue().assessment().riskLevel()))
+                .sorted(Comparator
+                        .comparing((Map.Entry<CellKey, EvaluatedCell> entry) ->
+                                        entry.getValue().assessment().projectedStockoutDate(),
+                                Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(entry -> entry.getValue().cell().meanDailyDemand()
+                                        * entry.getValue().cell().unitCost().doubleValue(),
+                                Comparator.reverseOrder()))
+                .toList();
+        for (Map.Entry<CellKey, EvaluatedCell> entry : ranked.subList(Math.min(limit, ranked.size()), ranked.size())) {
+            RiskEngine.Assessment a = entry.getValue().assessment();
+            entry.setValue(new EvaluatedCell(entry.getValue().cell(), new RiskEngine.Assessment(
+                    "MEDIUM",
+                    a.safetyStock(),
+                    a.reorderPoint(),
+                    a.recommendedQuantity(),
+                    a.daysOfCover(),
+                    a.projectedStockoutDate(),
+                    a.overstocked())));
+        }
     }
 
     private double setting(String key, double fallback) {
@@ -491,5 +575,6 @@ public class OptimizationService {
             int leadDays,
             LocalDate expectedArrival,
             String riskLevel,
-            String reason) {}
+            String reason,
+            UUID shipmentId) {}
 }
