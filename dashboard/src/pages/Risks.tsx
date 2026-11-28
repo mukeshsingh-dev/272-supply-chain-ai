@@ -2,9 +2,9 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { CATEGORIES, categoryName } from "../api/catalog";
-import { api } from "../api/endpoints";
+import { api, type RiskSort } from "../api/endpoints";
 import { fmt } from "../api/format";
-import type { RiskLevel } from "../api/types";
+import type { Risk, RiskLevel } from "../api/types";
 import { PageHead } from "../components/PageHead";
 import { Pager } from "../components/Pager";
 import { RiskChip } from "../components/RiskChip";
@@ -15,6 +15,51 @@ import { RiskDrawer } from "./RiskDrawer";
 
 const SIZE = 25;
 
+const SORTS: RiskSort[] = ["urgency", "stockout", "cover", "demand", "onHand", "product", "warehouse"];
+
+/** Days of stock left against the supplier lead time: red when it runs out before a reorder could land. */
+export function CoverBar({ risk }: { risk: Pick<Risk, "daysOfCover" | "leadTimeDays"> }) {
+  const lead = Math.ceil(risk.leadTimeDays);
+  const cover = risk.daysOfCover;
+  const scale = Math.max(lead * 2, 1);
+  const width = cover == null ? 100 : Math.min(100, (cover / scale) * 100);
+  const tone = cover == null || cover >= lead * 1.5 ? "low" : cover >= lead ? "medium" : "high";
+  const text = cover == null ? `28+ d left · ${lead} d lead` : `${Math.floor(cover)} d left · ${lead} d lead`;
+  return (
+    <div className="cover" role="img" aria-label={text}>
+      <span className="cover-track">
+        <span className={`cover-fill ${tone}`} style={{ width: `${Math.max(width, cover === 0 ? 0 : 3)}%` }} />
+        <span className="cover-lead" style={{ left: `${Math.min(100, (lead / scale) * 100)}%` }} />
+      </span>
+      <span className="cover-text mono">{text}</span>
+    </div>
+  );
+}
+
+function SortHeader({
+  label,
+  sort,
+  active,
+  onSort,
+  numeric,
+}: {
+  label: string;
+  sort: RiskSort;
+  active: RiskSort;
+  onSort: (sort: RiskSort) => void;
+  numeric?: boolean;
+}) {
+  const on = sort === active;
+  return (
+    <th className={numeric ? "num" : undefined} aria-sort={on ? (sort === "demand" ? "descending" : "ascending") : "none"}>
+      <button type="button" className={`th-sort${on ? " on" : ""}`} onClick={() => onSort(sort)}>
+        {label}
+        <span aria-hidden="true">{on ? (sort === "demand" ? " ↓" : " ↑") : " ↕"}</span>
+      </button>
+    </th>
+  );
+}
+
 export function Risks() {
   const [params, setParams] = useSearchParams();
   const level = (params.get("level") ?? "") as RiskLevel | "";
@@ -22,6 +67,7 @@ export function Risks() {
   const category = params.get("category") ?? "";
   const page = Number(params.get("page") ?? 0);
   const selectedSku = params.get("sku");
+  const sort = SORTS.find((s) => s === params.get("sort")) ?? "urgency";
   const [search, setSearch] = useState(params.get("search") ?? "");
   const debounced = useDebounced(search);
 
@@ -43,16 +89,19 @@ export function Risks() {
     setParams(merged, { replace: true });
   }, [debounced, params, setParams]);
 
+  const onSort = (next: RiskSort) => update({ sort: next === "urgency" ? null : next, page: null });
+
   const risks = useQuery({
-    queryKey: ["risks", level, warehouseId, category, debounced, page],
-    queryFn: ({ signal }) => api.risks({ level, warehouseId, category, search: debounced, page, size: SIZE }, signal),
+    queryKey: ["risks", level, warehouseId, category, debounced, sort, page],
+    queryFn: ({ signal }) => api.risks({ level, warehouseId, category, search: debounced, sort, page, size: SIZE }, signal),
     placeholderData: keepPreviousData,
   });
 
   return (
     <>
       <PageHead eyebrow="Stockout and overstock risk" title="Risks">
-        Every product at every warehouse, ranked by how soon it runs out compared with the supplier lead time.
+        Every product at every warehouse. The bar shows days of stock left; the dark tick is the supplier lead time, so a red bar runs
+        out before a reorder could arrive. Click a column to sort.
       </PageHead>
       <div className="panel filters" role="search">
         <label className="field">
@@ -94,15 +143,13 @@ export function Risks() {
             <table>
               <thead>
                 <tr>
-                  <th>Product</th>
-                  <th>Warehouse</th>
-                  <th>Risk</th>
-                  <th className="num">On hand</th>
-                  <th className="num">On order</th>
-                  <th className="num">Daily demand</th>
-                  <th className="num">Cover</th>
-                  <th>Stockout</th>
-                  <th className="num">Lead time</th>
+                  <SortHeader label="Product" sort="product" active={sort} onSort={onSort} />
+                  <SortHeader label="Warehouse" sort="warehouse" active={sort} onSort={onSort} />
+                  <SortHeader label="Risk" sort="urgency" active={sort} onSort={onSort} />
+                  <SortHeader label="On hand" sort="onHand" active={sort} onSort={onSort} numeric />
+                  <SortHeader label="Daily demand" sort="demand" active={sort} onSort={onSort} numeric />
+                  <SortHeader label="Stockout" sort="stockout" active={sort} onSort={onSort} />
+                  <SortHeader label="Stock left vs lead time" sort="cover" active={sort} onSort={onSort} />
                 </tr>
               </thead>
               <tbody>
@@ -131,11 +178,11 @@ export function Risks() {
                       </span>
                     </td>
                     <td className="num">{fmt.int(r.onHand)}</td>
-                    <td className="num">{fmt.int(r.onOrder)}</td>
                     <td className="num">{r.meanDailyDemand.toFixed(1)}</td>
-                    <td className="num">{r.daysOfCover == null ? "—" : `${r.daysOfCover} d`}</td>
                     <td>{fmt.date(r.projectedStockoutDate)}</td>
-                    <td className="num">{Math.ceil(r.leadTimeDays)} d</td>
+                    <td>
+                      <CoverBar risk={r} />
+                    </td>
                   </tr>
                 ))}
               </tbody>

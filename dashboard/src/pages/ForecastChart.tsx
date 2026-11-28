@@ -23,11 +23,11 @@ export function ForecastChart({ series }: { series: Series["data"] }) {
               formatter={(value, name) => [value == null ? "—" : Number(value).toFixed(1), name]}
             />
             <Legend wrapperStyle={{ fontSize: 12, color: t["--muted"] }} />
-            <Area type="monotone" dataKey="forecast" name="Forecast (28 days)" stroke={t["--accent"]} fill={t["--accent"]} fillOpacity={0.12} strokeWidth={2} dot={false} connectNulls />
-            <Line type="monotone" dataKey="sold" name="Units sold" stroke={t["--ink"]} strokeWidth={1.5} dot={false} connectNulls={false} />
-            <Line type="monotone" dataKey="backtest" name="Backtest" stroke={t["--accent"]} strokeDasharray="5 4" strokeWidth={1.5} dot={false} connectNulls={false} />
-            <Line type="monotone" dataKey="baseline" name="Seasonal naive" stroke={t["--muted"]} strokeDasharray="2 3" strokeWidth={1.2} dot={false} connectNulls={false} />
-            <Scatter dataKey="stockout" name="Stockout day" fill={t["--high"]} shape="square" />
+            <Area isAnimationActive={false} type="monotone" dataKey="forecast" name="Forecast (28 days)" stroke={t["--accent"]} fill={t["--accent"]} fillOpacity={0.12} strokeWidth={2} dot={false} connectNulls />
+            <Line type="monotone" dataKey="sold" isAnimationActive={false} name="Units sold" stroke={t["--ink"]} strokeWidth={1.5} dot={false} connectNulls={false} />
+            <Line type="monotone" dataKey="backtest" isAnimationActive={false} name="Backtest" stroke={t["--accent"]} strokeDasharray="5 4" strokeWidth={1.5} dot={false} connectNulls={false} />
+            <Line type="monotone" dataKey="baseline" isAnimationActive={false} name="Seasonal naive" stroke={t["--muted"]} strokeDasharray="2 3" strokeWidth={1.2} dot={false} connectNulls={false} />
+            <Scatter isAnimationActive={false} dataKey="stockout" name="Stockout day" fill={t["--high"]} shape="square" />
             {today && <ReferenceLine x={today} stroke={t["--muted"]} strokeDasharray="4 4" label={{ value: "Today", position: "insideTopRight", fill: t["--muted"], fontSize: 11 }} />}
           </ComposedChart>
         </ResponsiveContainer>

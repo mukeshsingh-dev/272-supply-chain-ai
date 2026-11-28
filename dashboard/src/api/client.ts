@@ -49,6 +49,9 @@ export class ApiError extends Error {
 export interface RequestOptions {
   method?: "GET" | "POST" | "PUT" | "DELETE";
   body?: unknown;
+  /** Sent as is instead of JSON, e.g. an uploaded file; contentType says what it is. */
+  rawBody?: Blob | Uint8Array | string;
+  contentType?: string;
   ifMatch?: number | string;
   idempotencyKey?: string;
   signal?: AbortSignal;
@@ -101,7 +104,8 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   const headers = new Headers({ Accept: "application/json", "X-Request-ID": newRequestId() });
   const token = tokenSource();
   if (token) headers.set("Authorization", `Bearer ${token}`);
-  if (options.body !== undefined) headers.set("Content-Type", "application/json");
+  if (options.rawBody !== undefined) headers.set("Content-Type", options.contentType ?? "application/octet-stream");
+  else if (options.body !== undefined) headers.set("Content-Type", "application/json");
   if (options.ifMatch !== undefined) headers.set("If-Match", `"${options.ifMatch}"`);
   if (options.idempotencyKey) headers.set("Idempotency-Key", options.idempotencyKey);
 
@@ -110,7 +114,7 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     response = await fetch(`${config.apiBase}${path}`, {
       method: options.method ?? "GET",
       headers,
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      body: options.rawBody ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
       signal: options.signal,
     });
   } catch (error) {

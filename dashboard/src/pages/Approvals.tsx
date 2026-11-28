@@ -1,28 +1,27 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api/endpoints";
 import { fmt } from "../api/format";
-import type { Recommendation, RecommendationKind } from "../api/types";
+import type { InboxSort } from "../api/endpoints";
+import type { RecommendationKind } from "../api/types";
 import { useSession } from "../auth/session";
 import { PageHead } from "../components/PageHead";
 import { Pager } from "../components/Pager";
 import { Empty, ErrorState, Loading } from "../components/States";
 import { WarehouseSelect } from "../components/WarehouseSelect";
 import { RecommendationCard } from "./RecommendationCard";
+import { BulkBar } from "./BulkBar";
+import { canDecide, groupShipments } from "./shipments";
 
 const SIZE = 20;
 
-/** Lines of one shipment arrive next to each other; this folds them into one card per truck. */
-function groupShipments(items: Recommendation[]): Recommendation[][] {
-  const groups = new Map<string, Recommendation[]>();
-  for (const item of items) {
-    const key = item.shipmentId ?? item.recommendationId;
-    const group = groups.get(key);
-    if (group) group.push(item);
-    else groups.set(key, [item]);
-  }
-  return [...groups.values()];
-}
+const SORTS: { id: InboxSort; label: string }[] = [
+  { id: "urgency", label: "Most urgent first" },
+  { id: "value", label: "Highest value first" },
+  { id: "stockout", label: "Earliest stockout first" },
+];
+
 const VIEWS = [
   { id: "open", label: "Waiting", status: "PENDING_REVIEW,PENDING_MANAGER" },
   { id: "manager", label: "Needs manager", status: "PENDING_MANAGER" },
@@ -36,6 +35,7 @@ export function Approvals() {
   const kind = (params.get("kind") ?? "") as RecommendationKind | "";
   const warehouseId = params.get("warehouseId") ?? "";
   const page = Number(params.get("page") ?? 0);
+  const sort = (SORTS.find((s) => s.id === params.get("sort")) ?? SORTS[0]).id;
 
   function update(next: Record<string, string | null>) {
     const merged = new URLSearchParams(params);
@@ -49,10 +49,23 @@ export function Approvals() {
   const settings = useQuery({ queryKey: ["settings"], queryFn: ({ signal }) => api.settings(signal) });
   const limit = settings.data?.find((s) => s.key === "planner_limit_usd")?.value ?? 10000;
   const recs = useQuery({
-    queryKey: ["recommendations", view.status, kind, warehouseId, page],
-    queryFn: ({ signal }) => api.recommendations({ status: view.status, kind, warehouseId, page, size: SIZE }, signal),
+    queryKey: ["recommendations", view.status, kind, warehouseId, sort, page],
+    queryFn: ({ signal }) => api.recommendations({ status: view.status, kind, warehouseId, sort, page, size: SIZE }, signal),
     placeholderData: keepPreviousData,
   });
+
+  const who = { planner: session.has("PLANNER"), manager: session.has("SUPPLY_MANAGER"), username: session.me?.username };
+  const groups = useMemo(() => groupShipments(recs.data?.items ?? []), [recs.data]);
+  const eligible = groups.filter((lines) => canDecide(lines[0], who)).map((lines) => lines[0].recommendationId);
+  const [pickedRaw, setPicked] = useState<Set<string>>(() => new Set());
+  const picked = new Set(eligible.filter((id) => pickedRaw.has(id)));
+  const togglePick = (id: string) =>
+    setPicked((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   const intro = session.has("SUPPLY_MANAGER")
     ? "You can approve any order and change quantities. Orders you endorsed need someone else."
@@ -92,6 +105,16 @@ export function Approvals() {
           <span>Warehouse</span>
           <WarehouseSelect id="filter-approval-warehouse" value={warehouseId} onChange={(id) => update({ warehouseId: id, page: null })} />
         </label>
+        <label className="field">
+          <span>Sort by</span>
+          <select id="filter-sort" className="input" value={sort} onChange={(e) => update({ sort: e.target.value === SORTS[0].id ? null : e.target.value, page: null })}>
+            {SORTS.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.label}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
       {recs.isLoading && <Loading />}
       {recs.error && <ErrorState error={recs.error} retry={() => void recs.refetch()} />}
@@ -102,10 +125,29 @@ export function Approvals() {
       )}
       {recs.data && recs.data.items.length > 0 && (
         <>
+          <BulkBar
+            groups={groups}
+            eligible={eligible}
+            picked={picked}
+            onPickAll={(all) => setPicked(all ? new Set(eligible) : new Set())}
+            onDone={() => setPicked(new Set())}
+            note={who.manager ? undefined : `Orders above ${fmt.money(limit)} are endorsed for a supply manager instead of approved.`}
+          />
           <div className="rec-list" style={{ opacity: recs.isPlaceholderData ? 0.6 : 1 }}>
-            {groupShipments(recs.data.items).map((lines) => (
-              <RecommendationCard key={`${lines[0].recommendationId}-${lines[0].version}`} rec={lines[0]} lines={lines} plannerLimit={limit} />
-            ))}
+            {groups.map((lines) => {
+              const id = lines[0].recommendationId;
+              const pickable = eligible.includes(id);
+              return (
+                <RecommendationCard
+                  key={`${id}-${lines[0].version}`}
+                  rec={lines[0]}
+                  lines={lines}
+                  plannerLimit={limit}
+                  picked={picked.has(id)}
+                  onPick={pickable ? () => togglePick(id) : undefined}
+                />
+              );
+            })}
           </div>
           <Pager page={page} size={SIZE} total={recs.data.total} onPage={(next) => update({ page: String(next) })} />
         </>

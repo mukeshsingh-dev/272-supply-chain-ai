@@ -25,6 +25,7 @@ from prometheus_client import (
 )
 from psycopg_pool import ConnectionPool, PoolTimeout
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 
 from pipeline.forecast.jobs import FORECAST_JOB, TRAINING_JOB, JobPublishError, RabbitJobPublisher
@@ -40,6 +41,7 @@ from pipeline.forecast.registry import (
 )
 from pipeline.forecast.runs import NoActiveModel, RunNotFound, create_run, get_run, mark_failed
 from pipeline.forecast.series import SeriesNotFound, fetch_series
+from pipeline.upload import MAX_UPLOAD_BYTES, ingest_upload
 
 logger = logging.getLogger(__name__)
 
@@ -513,5 +515,38 @@ def create_app(
             raise ApiProblem(
                 404, "series-not-found", "Series not found", f"no series {sku} at {warehouse_id}"
             ) from error
+
+    @app.post("/v1/feeds", dependencies=[Authorized])
+    async def upload_feed(
+        request: Request,
+        kind: Annotated[str, Query(pattern="^(sales|inventory)$")],
+        feed_date: date,
+        requested_by: Annotated[str, Query(pattern=ACTOR_PATTERN)],
+    ) -> dict:
+        """Check and load one CSV feed sent as the raw request body (text/csv, at most 1 MiB)."""
+        data = bytearray()
+        async for chunk in request.stream():
+            data.extend(chunk)
+            if len(data) > MAX_UPLOAD_BYTES:
+                raise ApiProblem(413, "too-large", "File too large", "the file exceeds 1 MiB")
+        if not data:
+            raise ApiProblem(422, "empty-file", "Empty file", "the request body is empty")
+
+        def ingest() -> dict:
+            with pool.connection() as conn:
+                return ingest_upload(conn, kind, feed_date, bytes(data), requested_by)
+
+        result = await run_in_threadpool(ingest)
+        logger.info(
+            "feed uploaded",
+            extra={
+                "file_key": result["file_key"],
+                "status": result["status"],
+                "row_count": result["row_count"],
+                "quarantined_rows": result["quarantined_rows"],
+                "requested_by": requested_by,
+            },
+        )
+        return result
 
     return app

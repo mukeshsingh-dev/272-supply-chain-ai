@@ -2,7 +2,7 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Fragment, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api/endpoints";
-import { fmt } from "../api/format";
+import { auditSummary, fmt } from "../api/format";
 import { PageHead } from "../components/PageHead";
 import { Pager } from "../components/Pager";
 import { Empty, ErrorState, Loading } from "../components/States";
@@ -120,6 +120,7 @@ export function Audit() {
                       </td>
                       <td>
                         <div>{fmt.status(entry.entityType)}</div>
+                        {auditSummary(entry.after) && <div className="cell-sub">{auditSummary(entry.after)}</div>}
                         <div className="cell-sub mono">{entry.entityId.length > 24 ? `${entry.entityId.slice(0, 8)}…` : entry.entityId}</div>
                       </td>
                       <td>

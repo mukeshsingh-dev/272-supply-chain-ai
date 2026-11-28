@@ -160,6 +160,8 @@ export interface Recommendation {
   version: number;
   /** Transfers on the same route in one run share a truck; they are approved together. */
   shipmentId?: string | null;
+  /** When the product runs out at the destination warehouse; only set in inbox lists. */
+  stockoutDate?: string | null;
 }
 
 export interface RecommendationEvent {
@@ -306,4 +308,30 @@ export interface Evaluation {
   flaggedCells: number;
   cellShare: number;
   disruptions: DisruptionResult[];
+}
+
+export type FeedKind = "sales" | "inventory";
+
+/** What happened to an uploaded feed; field names come from the forecast service as is. */
+export interface FeedUploadResult {
+  file_key: string;
+  etl_run_id: string;
+  kind: FeedKind;
+  feed_date: string;
+  sha256: string;
+  /** LOADED: every row good. QUARANTINED: bad rows set aside, the rest loaded. REJECTED: nothing loaded. */
+  status: "LOADED" | "QUARANTINED" | "REJECTED";
+  /** Why the whole file was rejected, e.g. FILE_SCHEMA_MISMATCH or QUALITY_GATE_REJECTED. */
+  reason?: string;
+  detail?: string;
+  row_count: number;
+  good_rows: number;
+  /** Good rows that were new; the rest were already loaded. */
+  inserted_rows: number;
+  quarantined_rows: number;
+  reasons: { reason_code: string; count: number }[];
+  /** The first 100 bad rows. */
+  bad_rows: { line_number: number; reason_code: string; row: Record<string, string> }[];
+  expected_header: string[];
+  header?: string[];
 }

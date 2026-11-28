@@ -2,11 +2,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError } from "../api/client";
 import { api } from "../api/endpoints";
-import { fmt } from "../api/format";
+import { fmt, jobSummary, settingLabel } from "../api/format";
 import type { ModelVersion, Setting } from "../api/types";
 import { PageHead } from "../components/PageHead";
 import { Empty, ErrorState, Loading } from "../components/States";
 import { useToast } from "../components/toastContext";
+import { FeedUpload } from "./FeedUpload";
 
 function friendly(error: unknown) {
   return error instanceof ApiError ? error.friendly : "The request failed.";
@@ -77,7 +78,7 @@ function SettingRow({ setting }: { setting: Setting }) {
     mutationFn: () => api.updateSetting(setting.key, numeric, setting.version),
     onSuccess: () => {
       setError(null);
-      toast.show(`${setting.key} set to ${numeric}. Recorded in the audit log.`);
+      toast.show(`${settingLabel(setting.key)} set to ${numeric}. Recorded in the audit log.`);
       void client.invalidateQueries({ queryKey: ["settings"] });
     },
     onError: (e) => setError(friendly(e)),
@@ -85,8 +86,9 @@ function SettingRow({ setting }: { setting: Setting }) {
   return (
     <tr>
       <td>
-        <div className="mono cell-title">{setting.key}</div>
+        <div className="cell-title">{settingLabel(setting.key)}</div>
         <div className="cell-sub">{setting.description}</div>
+        <div className="cell-sub mono">{setting.key}</div>
         {error && <div className="cell-sub" style={{ color: "var(--high)" }} role="alert">{error}</div>}
       </td>
       <td>
@@ -336,7 +338,7 @@ function Jobs() {
                       <div className="cell-sub mono">{j.id.length > 24 ? `${j.id.slice(0, 8)}…` : j.id}</div>
                     </td>
                     <td><span className={`chip ${tone}`}>{fmt.status(j.status)}</span></td>
-                    <td>{j.detail}</td>
+                    <td>{jobSummary(j.detail)}</td>
                     <td className="mono">{fmt.time(j.startedAt)}</td>
                     <td className="mono">{j.finishedAt ? fmt.time(j.finishedAt) : "running"}</td>
                   </tr>
@@ -354,9 +356,10 @@ export function Admin() {
   return (
     <>
       <PageHead eyebrow="Admin only" title="Admin">
-        Planning settings, forecast models, job runs and the planted-disruption check. Admins manage the platform but never approve orders.
+        Planning settings, forecast models, feed uploads, job runs and the planted-disruption check. Admins manage the platform but never approve orders.
       </PageHead>
       <Operations />
+      <FeedUpload />
       <Settings />
       <Models />
       <EvaluationPanel />

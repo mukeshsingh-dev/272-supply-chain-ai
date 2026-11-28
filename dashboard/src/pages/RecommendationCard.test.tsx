@@ -60,6 +60,13 @@ describe("truck card", () => {
     expect(screen.getByText("Tick at least one product to decide.")).toBeInTheDocument();
   });
 
+  it("warns when a delivery lands after the product runs out", async () => {
+    const late = { ...lines[0], stockoutDate: "2026-01-01", expectedArrival: "2026-01-04" };
+    renderAs("pat.planner", <RecommendationCard rec={late} plannerLimit={10000} />, "/approvals");
+    expect(await screen.findByText("Arrives after stockout")).toBeInTheDocument();
+    expect(screen.getByText(/3 days before the truck/)).toBeInTheDocument();
+  });
+
   it("shows a single transfer as a truck too, without checkboxes", async () => {
     renderAs("pat.planner", <RecommendationCard rec={lines[0]} plannerLimit={10000} />, "/approvals");
     expect(await screen.findByRole("heading", { name: /^Truck TRK-/ })).toBeInTheDocument();

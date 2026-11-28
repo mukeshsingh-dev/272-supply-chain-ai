@@ -7,6 +7,7 @@ import type { Recommendation } from "../api/types";
 import { useSession } from "../auth/session";
 import { RiskChip } from "../components/RiskChip";
 import { useToast } from "../components/toastContext";
+import { decisionBlocker } from "./shipments";
 
 function History({ id }: { id: string }) {
   const detail = useQuery({ queryKey: ["recommendation", id], queryFn: ({ signal }) => api.recommendation(id, signal) });
@@ -38,12 +39,23 @@ function truckId(rec: Pick<Recommendation, "shipmentId" | "recommendationId">): 
 
 const products = (n: number) => `${n} product${n === 1 ? "" : "s"}`;
 
+/** Days a delivery lands after the product runs out at the destination; 0 when it is on time or unknown. */
+function daysLate(line: Recommendation): number {
+  if (!line.stockoutDate || !line.expectedArrival) return 0;
+  const late = (Date.parse(line.expectedArrival.slice(0, 10)) - Date.parse(line.stockoutDate.slice(0, 10))) / 86_400_000;
+  return Math.max(0, Math.round(late));
+}
+
 export function RecommendationCard({
   rec,
   lines,
   plannerLimit,
+  picked,
+  onPick,
 }: {
   rec: Recommendation;
+  picked?: boolean;
+  onPick?: () => void;
   /** Every line of the shipment this recommendation belongs to, including rec itself. */
   lines?: Recommendation[];
   plannerLimit: number;
@@ -55,6 +67,7 @@ export function RecommendationCard({
   const [quantity, setQuantity] = useState(String(rec.quantity));
   const [error, setError] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(false);
+  const [rejecting, setRejecting] = useState(false);
   const all = lines && lines.length > 1 ? lines : [rec];
   const [unticked, setUnticked] = useState<Set<string>>(() => new Set());
   const open = rec.status === "PENDING_REVIEW" || rec.status === "PENDING_MANAGER";
@@ -74,6 +87,7 @@ export function RecommendationCard({
   const lineIds = partial ? selected.map((line) => line.recommendationId) : undefined;
   const target = selected[0] ?? rec;
   const name = truck ? `truck ${truckId(rec)}` : rec.productName;
+  const lateLines = all.filter((line) => daysLate(line) > 0);
   const leftOver = partial ? ` ${products(all.length - selected.length)} stay waiting on a new truck.` : "";
 
   const refresh = () => {
@@ -123,10 +137,7 @@ export function RecommendationCard({
   const overrideValid = Number.isFinite(override) && override > 0;
   const changed = !multi && manager && overrideValid && override !== rec.quantity;
 
-  let blocker: string | null = null;
-  if (!planner && !manager) blocker = "Only planners and supply managers can decide.";
-  else if (rec.status === "PENDING_MANAGER" && !manager) blocker = `Endorsed by ${rec.endorsedBy}. Waiting for a supply manager.`;
-  else if (manager && rec.endorsedBy === me) blocker = "You endorsed this order, so someone else must give final approval.";
+  const blocker = decisionBlocker(rec, { planner, manager, username: me });
 
   const canTick = multi && open && !blocker;
   const toggle = (id: string) =>
@@ -144,7 +155,16 @@ export function RecommendationCard({
   return (
     <article className={`rec ${riskLevel.toLowerCase()}`} aria-label={truck ? `${title}, ${products(all.length)}` : `${title}, ${rec.productName}`}>
       <div className="rec-top">
-        <div style={{ minWidth: 0 }}>
+        {onPick && (
+          <input
+            type="checkbox"
+            className="rec-pick"
+            aria-label={`Select ${title}`}
+            checked={Boolean(picked)}
+            onChange={onPick}
+          />
+        )}
+        <div style={{ minWidth: 0, flex: "1 1 0" }}>
           <div className="eyebrow">
             {truck ? (
               <>Transfer · {products(all.length)} · {fmt.int(units)} units</>
@@ -160,6 +180,11 @@ export function RecommendationCard({
           {partial && <span className="muted" style={{ fontSize: 13 }}>Ticked: {fmt.money(decisionValue)}</span>}
           <span className="btn-row" style={{ gap: 4 }}>
             <RiskChip level={riskLevel} />
+            {open && lateLines.length > 0 && (
+              <span className="chip high" title="The delivery lands after the projected stockout at the destination">
+                {multi ? `${lateLines.length} arrive after stockout` : "Arrives after stockout"}
+              </span>
+            )}
             {rec.status === "PENDING_REVIEW" && aboveLimit && <span className="chip medium">Needs manager</span>}
             {rec.status === "PENDING_MANAGER" && <span className="chip medium">Endorsed · needs manager</span>}
             {!open && <span className={`chip ${rec.status === "APPROVED" ? "low" : "neutral"}`}>{fmt.status(rec.status)}</span>}
@@ -207,7 +232,15 @@ export function RecommendationCard({
                     )}
                     <td>
                       <div className="cell-title">{line.productName}</div>
-                      <div className="cell-sub mono">{line.sku}</div>
+                      <div className="cell-sub">
+                        <span className="mono">{line.sku}</span>
+                        {line.stockoutDate && (
+                          <span style={daysLate(line) > 0 ? { color: "var(--high)" } : undefined}>
+                            {" "}· runs out {fmt.date(line.stockoutDate)}
+                            {daysLate(line) > 0 && `, ${daysLate(line)} day${daysLate(line) === 1 ? "" : "s"} before the truck`}
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="num">{fmt.int(line.quantity)}</td>
                     <td className="num">{fmt.cents(line.unitCost)}</td>
@@ -242,6 +275,12 @@ export function RecommendationCard({
           </>
         )}
         <span>Arrives {fmt.date(rec.expectedArrival)}</span>
+        {!truck && rec.stockoutDate && (
+          <span style={daysLate(rec) > 0 ? { color: "var(--high)" } : undefined}>
+            Runs out {fmt.date(rec.stockoutDate)}
+            {daysLate(rec) > 0 && `, ${daysLate(rec)} day${daysLate(rec) === 1 ? "" : "s"} before delivery`}
+          </span>
+        )}
         {!truck && <span>{fmt.cents(rec.unitCost)} per unit</span>}
         {rec.decidedBy && <span>Decided by {rec.decidedBy}</span>}
         <button type="button" className="btn small" aria-expanded={showHistory} onClick={() => setShowHistory((v) => !v)}>
@@ -253,20 +292,41 @@ export function RecommendationCard({
         <div className="rec-actions">
           {blocker ? (
             <p className="muted">{blocker}</p>
-          ) : (
-            <div className="row">
-              <label className="field" style={{ flex: "1 1 260px" }}>
-                <span>Comment, required to reject</span>
+          ) : rejecting ? (
+            <div className="reject-box">
+              <label className="field">
+                <span>Why reject? Required, saved to the audit log</span>
                 <input
                   id={`comment-${rec.recommendationId}`}
                   className="input"
                   type="text"
                   maxLength={500}
-                  placeholder="Why approve or reject"
+                  autoFocus
+                  placeholder="For example: donor stock is reserved for a promotion"
                   value={comment}
                   onChange={(event) => setComment(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && comment.trim() && !busy) reject.mutate();
+                    if (event.key === "Escape") setRejecting(false);
+                  }}
                 />
               </label>
+              <div className="btn-row">
+                <button
+                  type="button"
+                  className="btn danger-solid"
+                  disabled={busy || selected.length === 0 || comment.trim().length === 0}
+                  onClick={() => reject.mutate()}
+                >
+                  {reject.isPending ? "Saving…" : `Confirm reject${part}`}
+                </button>
+                <button type="button" className="btn" disabled={busy} onClick={() => setRejecting(false)}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="row">
               {manager && !multi && (
                 <label className="field" style={{ width: 150 }}>
                   <span>Quantity</span>
@@ -286,14 +346,8 @@ export function RecommendationCard({
                 <button type="button" className="btn primary" disabled={busy || selected.length === 0 || (manager && !multi && !overrideValid)} onClick={() => approve.mutate()}>
                   {approve.isPending ? "Saving…" : approveLabel}
                 </button>
-                <button
-                  type="button"
-                  className="btn danger"
-                  disabled={busy || selected.length === 0 || comment.trim().length === 0}
-                  title={comment.trim().length === 0 ? "Add a comment to reject" : undefined}
-                  onClick={() => reject.mutate()}
-                >
-                  {reject.isPending ? "Saving…" : `Reject${part}`}
+                <button type="button" className="btn danger" disabled={busy || selected.length === 0} onClick={() => setRejecting(true)}>
+                  {`Reject${part}`}
                 </button>
               </div>
             </div>

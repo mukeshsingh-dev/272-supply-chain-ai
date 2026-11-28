@@ -4,6 +4,8 @@ import type {
   Decision,
   DraftOrder,
   Evaluation,
+  FeedKind,
+  FeedUploadResult,
   ForecastRun,
   Job,
   Me,
@@ -27,9 +29,13 @@ export interface RiskFilters {
   warehouseId?: string;
   category?: string;
   search?: string;
+  sort?: RiskSort;
   page: number;
   size: number;
 }
+
+export type RiskSort = "urgency" | "stockout" | "cover" | "demand" | "onHand" | "product" | "warehouse";
+export type InboxSort = "urgency" | "value" | "stockout";
 
 export interface AuditFilters {
   entityType?: string;
@@ -48,7 +54,15 @@ export const api = {
   series: (sku: string, warehouseId: string, historyDays: number, signal?: AbortSignal) =>
     get<Series>(`/series/${encodeURIComponent(sku)}/${encodeURIComponent(warehouseId)}${query({ historyDays })}`, signal),
   recommendations: (
-    params: { status: string; kind?: RecommendationKind | ""; warehouseId?: string; page: number; size: number },
+    params: {
+      status: string;
+      kind?: RecommendationKind | "";
+      warehouseId?: string;
+      sku?: string;
+      sort?: InboxSort;
+      page: number;
+      size: number;
+    },
     signal?: AbortSignal,
   ) => get<Page<Recommendation>>(`/recommendations${query({ ...params })}`, signal),
   recommendation: (id: string, signal?: AbortSignal) => request<RecommendationDetail>(`/recommendations/${id}`, { signal }),
@@ -73,6 +87,14 @@ export const api = {
   settings: (signal?: AbortSignal) => get<Setting[]>("/settings", signal),
   updateSetting: (key: string, value: number, version: number) =>
     request<Setting>(`/settings/${encodeURIComponent(key)}`, { method: "PUT", body: { value }, ifMatch: version }),
+  /** One day's sales or inventory CSV; the server checks every row and quarantines the bad ones. */
+  uploadFeed: (kind: FeedKind, feedDate: string, file: Blob | Uint8Array) =>
+    request<FeedUploadResult>(`/feeds${query({ kind, feedDate })}`, {
+      method: "POST",
+      rawBody: file,
+      contentType: "text/csv",
+      idempotencyKey: crypto.randomUUID(),
+    }),
   runOptimization: () =>
     request<OptimizationRunSummary>("/optimization-runs", { method: "POST", idempotencyKey: crypto.randomUUID() }),
   requestForecast: () => request<ForecastRun>("/forecast-runs", { method: "POST", idempotencyKey: crypto.randomUUID() }),

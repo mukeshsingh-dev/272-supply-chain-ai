@@ -40,25 +40,37 @@ A 7 to 8 minute walkthrough of the full flow: data in, forecast, risk, recommend
 
 ### 2. Data platform (1 min) — signed in as `pat.planner`, Overview page
 
-- **Show:** rows loaded (9,693,632) and rows quarantined (87,602).
+- **Show:** the six-step strip across the top of Overview (Feeds → Quality → Forecast → Risk → Approvals → Orders). It is the story of the whole demo on one line; each step opens its page.
+- **Show:** the Feeds step (9.7M rows loaded; exactly 9,693,632) and the Quality step (87.6k rows quarantined; exactly 87,602).
 - **Say:** the generator plants 87,602 known defects in three years of feeds. The ETL quarantined all 87,602 with the expected reason and missed none, checked by `eval.v_quality_gate_check`.
 - **Say:** loads are idempotent. Re-running a day doesn't duplicate rows, and bad files go to quarantine instead of stopping the pipeline.
 
-### 3. Forecasting (1 min) — Overview, model card
+**Live quality gate (1 min, optional), as `ada.admin` on Admin → Upload a feed.** The feed date fills in as 2026-01-01, the day after the data ends.
 
-- **Show:** the active model and its weekly WAPE of 14.9%, against 22.5% for the seasonal-naive baseline.
+1. Pick **Sales** and drop [`docs/demo/sales-2026-01-01-3-bad-rows.csv`](demo/sales-2026-01-01-3-bad-rows.csv). The preview shows the first 10 rows and that the columns match.
+2. Click **Upload and check**. The result reads "3 of 60 rows quarantined, 57 loaded", with one row each for a missing product, a sale ID used twice and a date that isn't the feed date.
+3. **Say:** these are the same checks, quarantine tables and 5% rule as the nightly ETL. If more than 3 of these 60 rows were bad, the whole file would be rejected. The upload is recorded in the audit log, with counts but not row contents.
+4. **For an effect on risk:** pick **Inventory** and drop [`docs/demo/inventory-2026-01-01-stockouts-2-bad-rows.csv`](demo/inventory-2026-01-01-stockouts-2-bad-rows.csv). Five products at WH-01 are at zero stock, and 2 rows are quarantined (negative stock, unknown warehouse). Click **Run optimization**, then filter Risks to WH-01 and show SKU-0002 to SKU-0006. Check during rehearsal that they come up as high risk; it depends on their open purchase orders.
+
+The rows stay loaded. A second upload of the same file shows its rows as "Already loaded" and adds nothing. After the inventory upload, the risk counts in step 4 below are slightly higher than the numbers quoted there.
+
+### 3. Forecasting (1 min) — Overview, Forecast step
+
+- **Show:** the Forecast step in the strip: weekly WAPE of 14.9%, against 22.5% for the seasonal-naive baseline, and "Passed gate". The model versions, and rolling back, are on the Admin page (sign in as `ada.admin`).
 - **Say:** one global XGBoost model covers all 4,000 product-warehouse series. A model can only go live if it beats the baseline and stays under 25% error; Postgres enforces this, and rolling back means activating an older version.
 - **Say:** a forecast run goes through RabbitMQ to a worker and writes 112,000 forecast rows in about 20 seconds.
 
 ### 4. Risk and recommendations (1.5 min) — Risks, then Supply map
 
-- **Show:** Risks filtered to one warehouse. Open one high-risk item to show the forecast chart and projected stockout date.
+- **Show:** Risks filtered to one warehouse. The bar in each row is days of stock left; the dark tick is the supplier lead time, so a red bar runs out before a reorder could arrive. Click a column header to sort.
+- **Show:** open one high-risk item. "When does it run out?" projects stock day by day from the forecast, with and without the suggested truck or reorder, and the suggestion itself can be approved right there.
 - **Show:** Supply map with pending transfers between warehouses.
 - **Say:** the optimizer checked 3,960 cells and found 617 high and 1,047 medium risks. It suggests a transfer when a nearby warehouse has surplus and can deliver faster than the supplier; otherwise it suggests a reorder. Here that came to 2,315 transfers and 72 reorders.
 
 ### 5. Approval workflow (2 min) — Approvals
 
-1. As `pat.planner`, approve an order **under $10,000** with a comment. The toast says a draft order was created (`DPO-…` or `DTO-…`).
+1. As `pat.planner`, approve an order **under $10,000**. The toast says a draft order was created (`DPO-…` or `DTO-…`). Transfers on the same route share a truck (`TRK-…`); untick a product to approve only part of a truck, and the rest waits on a new truck. Rejecting asks for a reason, which goes to the audit log.
+   - A red **Arrives after stockout** chip means the delivery lands after the product runs out. Be ready to say why it is still suggested: it is the fastest option, so it shortens the gap.
 2. Still as the planner, open an order **over $10,000**. The button says **Endorse for manager**, not Approve. Endorse it.
 3. In the private window, sign in as `max.manager`, open **Needs manager**, and approve it.
 4. Open **Orders**: both draft orders are there.

@@ -15,10 +15,13 @@ import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 import java.net.URI;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
@@ -223,6 +226,45 @@ public class PlatformController {
     @PreAuthorize("hasAnyRole('PLANNER', 'ADMIN')")
     public Map<String, Object> optimize() {
         return optimizationService.run();
+    }
+
+    private static final Set<String> FEED_KINDS = Set.of("sales", "inventory");
+
+    /**
+     * Upload one day's sales or inventory feed as a CSV body. The forecast service runs the
+     * ETL worker's checks, loads the good rows and quarantines the bad ones. Bodies are capped
+     * at 1 MiB by the idempotency filter.
+     */
+    @PostMapping(value = "/feeds", consumes = "text/csv")
+    @PreAuthorize("hasRole('ADMIN')")
+    public Map<String, Object> uploadFeed(
+            @RequestParam String kind,
+            @RequestParam String feedDate,
+            @RequestBody(required = false) byte[] body) {
+        if (!FEED_KINDS.contains(kind)) {
+            throw ApiException.unprocessable("kind must be sales or inventory");
+        }
+        LocalDate date;
+        try {
+            date = LocalDate.parse(feedDate);
+        } catch (DateTimeParseException exception) {
+            throw ApiException.unprocessable("feedDate must be a date such as 2026-11-30");
+        }
+        if (body == null || body.length == 0) {
+            throw ApiException.unprocessable("the file is empty");
+        }
+        Map<String, Object> result = forecastClient.uploadFeed(
+                kind, date, body, Actor.current().username(), requestId());
+        // The audit entry keeps the counts and reasons, not the rows' contents.
+        var summary = new LinkedHashMap<String, Object>();
+        for (String key : List.of("kind", "feed_date", "sha256", "status", "reason", "row_count",
+                "good_rows", "inserted_rows", "quarantined_rows", "reasons")) {
+            if (result.get(key) != null) {
+                summary.put(key, result.get(key));
+            }
+        }
+        auditService.record("FEED_UPLOADED", "feed_file", String.valueOf(result.get("file_key")), null, summary);
+        return result;
     }
 
     @GetMapping("/jobs")

@@ -1,6 +1,13 @@
 package com.supplychain.platform;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -10,8 +17,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.LocalDate;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import com.supplychain.platform.service.ForecastClient;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,6 +35,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.testcontainers.containers.PostgreSQLContainer;
 
@@ -65,6 +76,8 @@ class PlatformApiIntegrationTest {
 
     @Autowired private MockMvc mockMvc;
     @Autowired private JdbcTemplate jdbc;
+    // A spy keeps the real client for every other test; feed tests stub only the upload call.
+    @MockitoSpyBean private ForecastClient forecastClient;
 
     @DynamicPropertySource
     static void datasource(DynamicPropertyRegistry registry) {
@@ -637,6 +650,69 @@ class PlatformApiIntegrationTest {
                 .header("Idempotency-Key", "approve-" + UUID.randomUUID())
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(body);
+    }
+
+    private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder uploadAs(
+            String role, String kind, String feedDate, String csv) {
+        return post("/api/v1/feeds")
+                .param("kind", kind)
+                .param("feedDate", feedDate)
+                .with(jwt().jwt(jwt -> jwt.claim("preferred_username", "ada.admin"))
+                        .authorities(new SimpleGrantedAuthority("ROLE_" + role)))
+                .header("Idempotency-Key", "feed-" + UUID.randomUUID())
+                .contentType("text/csv")
+                .content(csv);
+    }
+
+    @Test
+    void onlyAdminsCanUploadFeeds() throws Exception {
+        mockMvc.perform(uploadAs("PLANNER", "sales", "2026-11-30", "feed_date\n"))
+                .andExpect(status().isForbidden());
+        verify(forecastClient, never()).uploadFeed(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void feedUploadRejectsUnknownKindsBadDatesAndEmptyFiles() throws Exception {
+        mockMvc.perform(uploadAs("ADMIN", "receipts", "2026-11-30", "x"))
+                .andExpect(status().isUnprocessableContent());
+        mockMvc.perform(uploadAs("ADMIN", "sales", "30/11/2026", "x"))
+                .andExpect(status().isUnprocessableContent());
+        mockMvc.perform(uploadAs("ADMIN", "sales", "2026-11-30", ""))
+                .andExpect(status().isUnprocessableContent());
+        mockMvc.perform(uploadAs("ADMIN", "sales", "2026-11-30", "x").contentType(MediaType.APPLICATION_JSON))
+                .andExpect(status().isUnsupportedMediaType());
+        verify(forecastClient, never()).uploadFeed(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void feedUploadReturnsTheResultAndAuditsCountsButNotRows() throws Exception {
+        String fileKey = "upload/sales/2026-11-30-" + UUID.randomUUID().toString().substring(0, 8) + ".csv";
+        Map<String, Object> result = Map.of(
+                "file_key", fileKey,
+                "kind", "sales",
+                "status", "QUARANTINED",
+                "row_count", 60,
+                "quarantined_rows", 1,
+                "reasons", List.of(Map.of("reason_code", "DUPLICATE_KEY", "count", 1)),
+                "bad_rows", List.of(Map.of("line_number", 7, "reason_code", "DUPLICATE_KEY",
+                        "row", Map.of("sale_id", "S-SECRET"))));
+        doReturn(result).when(forecastClient).uploadFeed(
+                eq("sales"), eq(LocalDate.of(2026, 11, 30)), any(), eq("ada.admin"), any());
+
+        mockMvc.perform(uploadAs("ADMIN", "sales", "2026-11-30", "feed_date,sale_id\n"))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        "$.status").value("QUARANTINED"))
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        "$.bad_rows[0].line_number").value(7));
+
+        Map<String, Object> audit = jdbc.queryForMap(
+                "SELECT actor, \"after\"::text AS after FROM app.audit_log WHERE action = 'FEED_UPLOADED' AND entity_id = ?",
+                fileKey);
+        assertEquals("ada.admin", audit.get("actor"));
+        String after = String.valueOf(audit.get("after"));
+        assertFalse(after.contains("S-SECRET"), after);
+        assertFalse(after.contains("bad_rows"), after);
     }
 
     private static Path findMigrations() {

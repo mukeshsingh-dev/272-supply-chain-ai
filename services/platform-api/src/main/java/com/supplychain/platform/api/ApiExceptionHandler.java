@@ -67,6 +67,15 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(Exception.class)
     ResponseEntity<ProblemDetail> handleUnexpected(Exception exception) {
+        // Spring's own request errors (unsupported Content-Type, missing parameter) carry a 4xx
+        // status; report that rather than a 500.
+        if (exception instanceof org.springframework.web.ErrorResponse error) {
+            HttpStatus status = HttpStatus.resolve(error.getStatusCode().value());
+            if (status != null && status.is4xxClientError()) {
+                String detail = error.getBody().getDetail();
+                return problem(status, status.getReasonPhrase(), detail == null ? status.getReasonPhrase() : detail);
+            }
+        }
         LOGGER.error("Unhandled platform API request failure", exception);
         return problem(HttpStatus.INTERNAL_SERVER_ERROR, "Internal Server Error", "the request could not be completed");
     }

@@ -5,6 +5,10 @@ import { fmt } from "../api/format";
 import { RiskChip } from "../components/RiskChip";
 import { Empty, ErrorState, Loading } from "../components/States";
 import { ForecastChart } from "./ForecastChart";
+import { RecommendationCard } from "./RecommendationCard";
+import { groupShipments } from "./shipments";
+import { StockChart } from "./StockChart";
+import { demandFrom, projectStock } from "./stockProjection";
 
 export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehouseId: string; onClose: () => void }) {
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -17,6 +21,19 @@ export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehou
     queryFn: ({ signal }) => api.series(sku, warehouseId, 120, signal),
   });
 
+  // The pending truck or reorder that would refill this product here, shown as a card that can be decided in place.
+  const pending = useQuery({
+    queryKey: ["recommendations", "drawer", sku, warehouseId],
+    queryFn: ({ signal }) =>
+      api.recommendations({ status: "PENDING_REVIEW,PENDING_MANAGER", sku, warehouseId, page: 0, size: 20 }, signal),
+  });
+  const settings = useQuery({ queryKey: ["settings"], queryFn: ({ signal }) => api.settings(signal) });
+  const limit = settings.data?.find((s) => s.key === "planner_limit_usd")?.value ?? 10000;
+  const cards = groupShipments(pending.data?.items ?? []).filter((lines) =>
+    lines.some((line) => line.sku === sku && line.warehouseId === warehouseId),
+  );
+  const inbound = cards.flat().filter((line) => line.sku === sku && line.warehouseId === warehouseId);
+
   useEffect(() => {
     closeRef.current?.focus();
     const onKey = (event: KeyboardEvent) => {
@@ -27,6 +44,15 @@ export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehou
   }, [onClose]);
 
   const d = detail.data;
+  const start = series.data?.data.history.at(-1)?.date;
+  const points =
+    d && start && series.data
+      ? projectStock(start, d.risk.onHand, demandFrom(series.data.data.forecast, start, d.risk.meanDailyDemand), d.openOrders, inbound)
+      : null;
+  const arrivals = [
+    ...(d?.openOrders ?? []).map((po) => ({ date: po.expectedDate, label: `PO ${po.poId}` })),
+    ...inbound.map((line) => ({ date: line.expectedArrival, label: line.kind === "TRANSFER" ? "Truck lands" : "Reorder lands" })),
+  ];
   return (
     <>
       <div className="drawer-backdrop" onClick={onClose} aria-hidden="true" />
@@ -49,6 +75,33 @@ export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehou
             Close
           </button>
         </div>
+
+        <section className="panel">
+          <div className="panel-head">
+            <h3>When does it run out?</h3>
+            {d?.risk.projectedStockoutDate && <span className="chip high">Runs out {fmt.date(d.risk.projectedStockoutDate)}</span>}
+          </div>
+          {(detail.isLoading || series.isLoading) && <Loading label="Projecting stock" />}
+          {points && d && <StockChart points={points} risk={d.risk} arrivals={arrivals} />}
+        </section>
+
+        <section className="panel">
+          <div className="panel-head">
+            <h3>Suggested action</h3>
+          </div>
+          {pending.isLoading && <Loading label="Loading suggestions" />}
+          {pending.error && <ErrorState error={pending.error} retry={() => void pending.refetch()} />}
+          {pending.data && cards.length === 0 && (
+            <p className="muted" style={{ margin: 0 }}>
+              Nothing is waiting for this product here. Run optimization to get a reorder or transfer suggestion.
+            </p>
+          )}
+          <div className="rec-list">
+            {cards.map((lines) => (
+              <RecommendationCard key={`${lines[0].recommendationId}-${lines[0].version}`} rec={lines[0]} lines={lines} plannerLimit={limit} />
+            ))}
+          </div>
+        </section>
 
         <section className="panel">
           <div className="panel-head">
