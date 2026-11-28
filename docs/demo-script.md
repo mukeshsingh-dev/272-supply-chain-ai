@@ -8,7 +8,7 @@ A 7 to 8 minute walkthrough of the full flow: data in, forecast, risk, recommend
 
 1. Start the stack and wait until every service is healthy:
    - Local: `docker compose up -d --build`, then `docker compose ps`.
-   - AWS: see [infra/aws/README.md](../infra/aws/README.md).
+   - AWS, if the stack is paused: `aws login --region us-east-2`, then `infra/aws/scripts/resume.sh` (about 5 minutes). Sign-in works a few minutes after that, once Keycloak has set the demo passwords. A first deploy is in [infra/aws/README.md](../infra/aws/README.md).
 2. Make sure the data is loaded and a model is active. Overview should show about 9.7M rows loaded and an active model.
 3. Run one optimization as `pat.planner` so the inbox is full (about 2,400 recommendations).
 4. Open these tabs in one browser window:
@@ -16,7 +16,14 @@ A 7 to 8 minute walkthrough of the full flow: data in, forecast, risk, recommend
    - `DEMO_URL/grafana/` (signed in as `admin`)
    - `DEMO_URL/swagger-ui.html`
 5. Use a private window for the second user, so the two sessions don't share cookies.
-6. All four demo users share `DEMO_USER_PASSWORD` from `.env` (or Secrets Manager on AWS).
+6. All four demo users sign in with the same password, `DEMO_USER_PASSWORD`. Locally it is in `.env`; on AWS, read it from Secrets Manager:
+
+   ```bash
+   aws secretsmanager get-secret-value --region us-east-2 --secret-id supplychain-ai/app \
+     --query SecretString --output text | python3 -c 'import json,sys; print(json.load(sys.stdin)["DEMO_USER_PASSWORD"])'
+   ```
+
+   Grafana is a separate login: `admin` with `GRAFANA_ADMIN_PASSWORD` (on AWS, the `grafana_admin_password` value in `terraform.tfvars`).
 
 | User | Role | What they can do |
 |---|---|---|
@@ -75,6 +82,11 @@ A 7 to 8 minute walkthrough of the full flow: data in, forecast, risk, recommend
 ### 8. Close (30 s)
 
 > CI runs lint, unit and integration tests, migration checks and security scans (including the CISA Known Exploited Vulnerabilities list and Trivy image scans) on every pull request. The whole system runs from one Compose file locally, or from Terraform on AWS.
+
+## After the demo
+
+- AWS: `infra/aws/scripts/pause.sh` stops the services but keeps the data. `infra/aws/scripts/destroy.sh` deletes everything, so nothing more is billed.
+- Local: `docker compose down`.
 
 ## If something goes wrong
 
