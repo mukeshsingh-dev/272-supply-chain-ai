@@ -1,6 +1,6 @@
 # Demo script
 
-A 7 to 8 minute walkthrough of the full flow: data in, forecast, risk, recommendation, approval, purchase order, audit and monitoring. Every step was run end to end on 2026-11-26, and the numbers below come from that run.
+A 7 to 8 minute walkthrough of the full flow: data in, forecast, risk, recommendation, approval, purchase order, audit and monitoring. Every step was run end to end on 2026-11-26; the numbers below were checked against the live AWS stack on 2026-11-28.
 
 `DEMO_URL` is `https://localhost` for the local stack, or the CloudFront URL when the AWS stack is up.
 
@@ -10,7 +10,7 @@ A 7 to 8 minute walkthrough of the full flow: data in, forecast, risk, recommend
    - Local: `docker compose up -d --build`, then `docker compose ps`.
    - AWS, if the stack is paused: `aws login --region us-east-2`, then `infra/aws/scripts/resume.sh` (about 5 minutes). Sign-in works a few minutes after that, once Keycloak has set the demo passwords. A first deploy is in [infra/aws/README.md](../infra/aws/README.md).
 2. Make sure the data is loaded and a model is active. Overview should show about 9.7M rows loaded and an active model.
-3. Run one optimization as `pat.planner` so the inbox is full (about 2,400 recommendations).
+3. Run one optimization as `pat.planner` so the inbox is fresh: about 17 trucks (24 transfers). Only the 35 most urgent products get a suggestion, because the `high_risk_limit` setting is 35 (Admin).
 4. Open these tabs in one browser window:
    - `DEMO_URL` (dashboard, signed out)
    - `DEMO_URL/grafana/` (signed in as `admin`)
@@ -41,18 +41,18 @@ A 7 to 8 minute walkthrough of the full flow: data in, forecast, risk, recommend
 ### 2. Data platform (1 min) — signed in as `pat.planner`, Overview page
 
 - **Show:** the six-step strip across the top of Overview (Feeds → Quality → Forecast → Risk → Approvals → Orders). It is the story of the whole demo on one line; each step opens its page.
-- **Show:** the Feeds step (9.7M rows loaded; exactly 9,693,632) and the Quality step (87.6k rows quarantined; exactly 87,602).
+- **Show:** the Feeds step (about 9.7M rows loaded) and the Quality step (about 87.6k rows quarantined). Rehearsal uploads on Nov 28 added a few rows to both, so don't quote exact counts from the screen.
 - **Say:** the generator plants 87,602 known defects in three years of feeds. The ETL quarantined all 87,602 with the expected reason and missed none, checked by `eval.v_quality_gate_check`.
 - **Say:** loads are idempotent. Re-running a day doesn't duplicate rows, and bad files go to quarantine instead of stopping the pipeline.
 
-**Live quality gate (1 min, optional), as `ada.admin` on Admin → Upload a feed.** The feed date fills in as 2026-01-01, the day after the data ends.
+**Live quality gate (1 min, optional), as `ada.admin` on Admin → Upload a feed.** Check that the feed date says **2026-01-03** (it suggests the day after the newest feed, and Jan 1 and Jan 2 were used in rehearsal). Upload both files without leaving the page, so the date stays put. With any other date every row fails "Date differs from the feed date" and the file is rejected; set the date and upload again.
 
-1. Pick **Sales** and drop [`docs/demo/sales-2026-01-01-3-bad-rows.csv`](demo/sales-2026-01-01-3-bad-rows.csv). The preview shows the first 10 rows and that the columns match.
+1. Pick **Sales** and drop [`docs/demo/sales-2026-01-03-3-bad-rows.csv`](demo/sales-2026-01-03-3-bad-rows.csv). The preview shows the first 10 rows and that the columns match.
 2. Click **Upload and check**. The result reads "3 of 60 rows quarantined, 57 loaded", with one row each for a missing product, a sale ID used twice and a date that isn't the feed date.
 3. **Say:** these are the same checks, quarantine tables and 5% rule as the nightly ETL. If more than 3 of these 60 rows were bad, the whole file would be rejected. The upload is recorded in the audit log, with counts but not row contents.
-4. **For an effect on risk:** pick **Inventory** and drop [`docs/demo/inventory-2026-01-01-stockouts-2-bad-rows.csv`](demo/inventory-2026-01-01-stockouts-2-bad-rows.csv). Five products at WH-01 are at zero stock, and 2 rows are quarantined (negative stock, unknown warehouse). Click **Run optimization**, then filter Risks to WH-01 and show SKU-0002 to SKU-0006. Check during rehearsal that they come up as high risk; it depends on their open purchase orders.
+4. **For an effect on risk:** before uploading, filter Risks to WH-01 and Risk to High: 4 products (SKU-0065 Laundry Pods, SKU-0235 Paper Towels, SKU-0327 and SKU-0471 Greek Yogurt). In Approvals, filter to WH-01: the first three share one truck from WH-08; SKU-0471 has no suggestion because purchase orders from Jan 16 already cover it. Then pick **Inventory** and drop [`docs/demo/inventory-2026-01-03-wh01-restock-2-bad-rows.csv`](demo/inventory-2026-01-03-wh01-restock-2-bad-rows.csv): 44 rows load and 2 are quarantined (negative stock, unknown warehouse). **Say:** a delivery reached WH-01; the feed shows those four restocked, everything else unchanged. Click **Run optimization** on Overview. WH-01 now has **0 High**, those four are Low, and the WH-08 truck is gone from Approvals. The total stays at 35 High, because the cap gives the free slots to the next most urgent products elsewhere (WH-05, WH-06, WH-08). Checked against the Nov 28 data; if the data changes before the demo, rerun this check.
 
-The rows stay loaded. A second upload of the same file shows its rows as "Already loaded" and adds nothing. After the inventory upload, the risk counts in step 4 below are slightly higher than the numbers quoted there.
+The rows stay loaded, so **don't rehearse the upload on AWS**: each upload, even a rejected one, uses up that date. Rehearse on the local stack. A second upload of the same file shows its rows as "Already loaded" and adds nothing. If Jan 3 gets used up before the demo, regenerate both files for the next day. After the inventory upload, the risk counts in step 4 below are slightly higher than the numbers quoted there.
 
 ### 3. Forecasting (1 min) — Overview, Forecast step
 
@@ -65,7 +65,8 @@ The rows stay loaded. A second upload of the same file shows its rows as "Alread
 - **Show:** Risks filtered to one warehouse. The bar in each row is days of stock left; the dark tick is the supplier lead time, so a red bar runs out before a reorder could arrive. Click a column header to sort.
 - **Show:** open one high-risk item. "When does it run out?" projects stock day by day from the forecast, with and without the suggested truck or reorder, and the suggestion itself can be approved right there.
 - **Show:** Supply map with pending transfers between warehouses.
-- **Say:** the optimizer checked 3,960 cells and found 617 high and 1,047 medium risks. It suggests a transfer when a nearby warehouse has surplus and can deliver faster than the supplier; otherwise it suggests a reorder. Here that came to 2,315 transfers and 72 reorders.
+- **Say:** the optimizer checked 3,960 product–warehouse cells. 610 run out before the supplier could deliver; the 35 most urgent stay **High** and each gets a suggestion, and the rest show as **Medium** without one, so planners get a short list (the `high_risk_limit` setting). It suggests a transfer when another warehouse has spare stock and can deliver faster than the supplier, otherwise a reorder. In this run every one of the 35 could be covered by a transfer: 24 transfers on 17 trucks, no reorders.
+- **Expect the question about the red "Arrives after stockout" chip** (it is on every card). These 35 products already run out on Jan 1, the day after the data ends, so nothing can arrive in time. The transfer is still the fastest way back in stock, and the chip tells the planner how long the gap is, so they can expedite or warn the store.
 
 ### 5. Approval workflow (2 min) — Approvals
 
