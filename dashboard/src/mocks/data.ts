@@ -12,7 +12,7 @@ import type {
   Warehouse,
 } from "../api/types";
 
-export const AS_OF = "2025-12-31";
+export const AS_OF = "2026-11-30";
 
 export { DEMO_USERS } from "../auth/demoUsers";
 
@@ -27,10 +27,21 @@ function rng(seed: number) {
   };
 }
 
-function addDays(date: string, days: number): string {
+export function addDays(date: string, days: number): string {
   const d = new Date(`${date}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + days);
   return d.toISOString().slice(0, 10);
+}
+
+/** The planners' calendar day (America/Los_Angeles), like the platform API's clock. */
+export function localToday(): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" }).format(new Date());
+}
+
+/** When a delivery approved today lands: the later of today and the data date, plus the lead days. */
+export function arrivalIfApprovedToday(leadDays: number): string {
+  const today = localToday();
+  return addDays(today > AS_OF ? today : AS_OF, leadDays);
 }
 
 export const WAREHOUSES = [
@@ -236,7 +247,8 @@ export function buildRecommendations(risks: Risk[]): Recommendation[] {
       freightCost: null,
       distanceMiles: null,
       leadDays: lead,
-      expectedArrival: addDays(AS_OF, lead),
+      expectedArrival: arrivalIfApprovedToday(lead),
+      asOfDate: AS_OF,
       riskLevel: risk.riskLevel,
       reason:
         risk.daysOfCover != null
@@ -275,7 +287,8 @@ export function buildRecommendations(risks: Risk[]): Recommendation[] {
       freightCost: Math.round((150 + 0.0006 * quantity * distance) * 100) / 100,
       distanceMiles: Math.round(distance * 10) / 10,
       leadDays: transit,
-      expectedArrival: addDays(AS_OF, transit),
+      expectedArrival: arrivalIfApprovedToday(transit),
+      asOfDate: AS_OF,
       riskLevel: "HIGH",
       reason: `Stockout in ${(target.daysOfCover ?? 0) + 1} days at ${target.warehouseId}. Move ${quantity} units from ${donor.r.warehouseId} (${Math.round(distance)} miles, ${transit} days by truck) instead of waiting ${Math.ceil(p.leadTimeMeanDays)} days for the supplier.`,
       status: "PENDING_REVIEW",
@@ -304,63 +317,63 @@ export const SETTINGS: Setting[] = [
   minValue: minValue as number,
   maxValue: maxValue as number,
   version: 0,
-  updatedAt: "2025-12-31T08:00:00Z",
+  updatedAt: "2026-11-30T08:00:00Z",
   updatedBy: "system",
 }));
 
 export const MODELS: ModelVersion[] = [
   {
-    model_version: "demand-xgb-20251231-230222",
+    model_version: "demand-xgb-20261130-230222",
     algorithm: "xgboost-tweedie-recursive",
     status: "ACTIVE",
     passed_gate: true,
     metrics: { weekly: { wape: 0.2095, baseline_wape: 0.2883 }, daily: { wape: 0.4164, baseline_wape: 0.581 } },
-    created_at: "2025-12-31T23:02:22Z",
+    created_at: "2026-11-30T23:02:22Z",
     status_changed_by: "rik",
     status_reason: "promoted after training",
   },
   {
-    model_version: "demand-xgb-20251231-230125",
+    model_version: "demand-xgb-20261130-230125",
     algorithm: "xgboost-tweedie-recursive",
     status: "RETIRED",
     passed_gate: true,
     metrics: { weekly: { wape: 0.209, baseline_wape: 0.2883 }, daily: { wape: 0.416, baseline_wape: 0.581 } },
-    created_at: "2025-12-31T23:01:25Z",
+    created_at: "2026-11-30T23:01:25Z",
     status_changed_by: "rik",
-    status_reason: "replaced by demand-xgb-20251231-230222",
+    status_reason: "replaced by demand-xgb-20261130-230222",
   },
   {
-    model_version: "demand-xgb-20251230-180410",
+    model_version: "demand-xgb-20261129-180410",
     algorithm: "xgboost-tweedie-recursive",
     status: "REJECTED",
     passed_gate: false,
     metrics: { weekly: { wape: 0.312, baseline_wape: 0.2883 }, daily: { wape: 0.55, baseline_wape: 0.581 } },
-    created_at: "2025-12-30T18:04:10Z",
+    created_at: "2026-11-29T18:04:10Z",
     status_changed_by: "rik",
     status_reason: "failed quality gate",
   },
 ];
 
 const DISRUPTIONS: [string, string, string, string, string, number, number, number | null][] = [
-  ["DIS-004", "SUPPLIER_DELAY", "2023-09-19", "2023-10-08", "Ember Provisions (CHINA) production stoppage, backlog 7 days", 77, 61, 9],
-  ["DIS-006", "SUPPLIER_DELAY", "2023-10-10", "2023-10-30", "Alder Supply (US-WEST) production stoppage, backlog 14 days", 24, 23, 32],
-  ["DIS-007", "SUPPLIER_DELAY", "2023-10-16", "2023-11-02", "Quarry Goods (MEXICO) production stoppage, backlog 9 days", 10, 6, 8],
-  ["DIS-009", "SUPPLIER_DELAY", "2023-12-17", "2024-01-05", "Halcyon Trading Co. (CHINA) production stoppage, backlog 12 days", 38, 28, 8],
-  ["DIS-010", "SUPPLIER_DELAY", "2024-02-20", "2024-03-12", "Basin Industries (VIETNAM) production stoppage, backlog 15 days", 43, 31, 14],
-  ["DIS-012", "PORT_CLOSURE", "2024-09-04", "2024-09-19", "West Coast port closure holds Asia ocean freight, backlog 18 days", 749, 566, 11],
-  ["DIS-016", "SUPPLIER_DELAY", "2025-04-11", "2025-05-02", "Kestrel Manufacturing (CHINA) production stoppage, backlog 10 days", 48, 37, 14],
-  ["DIS-018", "SUPPLIER_DELAY", "2025-05-08", "2025-05-30", "Larkspur Supply (US-CENTRAL) production stoppage, backlog 16 days", 53, 45, 16],
-  ["DIS-019", "SUPPLIER_DELAY", "2025-05-18", "2025-06-04", "Norland Goods (CHINA) production stoppage, backlog 7 days", 83, 61, 8],
-  ["DIS-021", "SUPPLIER_DELAY", "2025-07-09", "2025-07-27", "Orchard Provisions (MEXICO) production stoppage, backlog 11 days", 42, 37, 10],
-  ["DIS-022", "SUPPLIER_DELAY", "2025-07-11", "2025-08-02", "Palisade Industries (VIETNAM) production stoppage, backlog 13 days", 61, 43, 15],
-  ["DIS-023", "SUPPLIER_DELAY", "2025-07-13", "2025-07-30", "Ridgeline Trading Co. (CHINA) production stoppage, backlog 9 days", 71, 52, 9],
-  ["DIS-028", "SUPPLIER_DELAY", "2025-08-20", "2025-09-08", "Saltmarsh Goods (US-EAST) production stoppage, backlog 8 days", 45, 28, 9],
-  ["DIS-029", "PORT_CLOSURE", "2025-08-22", "2025-09-05", "West Coast port closure holds Asia ocean freight, backlog 21 days", 742, 593, 14],
-  ["DIS-030", "PORT_CLOSURE", "2025-09-06", "2025-09-17", "West Coast port closure holds Asia ocean freight, backlog 12 days", 599, 378, 10],
-  ["DIS-032", "PORT_CLOSURE", "2025-09-23", "2025-10-01", "West Coast port closure holds Asia ocean freight, backlog 11 days", 261, 153, 9],
-  ["DIS-033", "SUPPLIER_DELAY", "2025-10-06", "2025-10-24", "Mesa Supply (MEXICO) production stoppage, backlog 10 days", 23, 18, 10],
-  ["DIS-035", "PORT_CLOSURE", "2025-11-10", "2025-11-26", "West Coast port closure holds Asia ocean freight, backlog 20 days", 805, 685, 18],
-  ["DIS-038", "SUPPLIER_DELAY", "2025-12-01", "2025-12-20", "Inlet Manufacturing (CHINA) production stoppage, backlog 12 days", 43, 8, 5],
+  ["DIS-004", "SUPPLIER_DELAY", "2024-08-18", "2024-09-06", "Ember Provisions (CHINA) production stoppage, backlog 7 days", 77, 61, 9],
+  ["DIS-006", "SUPPLIER_DELAY", "2024-09-08", "2024-09-28", "Alder Supply (US-WEST) production stoppage, backlog 14 days", 24, 23, 32],
+  ["DIS-007", "SUPPLIER_DELAY", "2024-09-14", "2024-10-01", "Quarry Goods (MEXICO) production stoppage, backlog 9 days", 10, 6, 8],
+  ["DIS-009", "SUPPLIER_DELAY", "2024-11-15", "2024-12-04", "Halcyon Trading Co. (CHINA) production stoppage, backlog 12 days", 38, 28, 8],
+  ["DIS-010", "SUPPLIER_DELAY", "2025-01-19", "2025-02-09", "Basin Industries (VIETNAM) production stoppage, backlog 15 days", 43, 31, 14],
+  ["DIS-012", "PORT_CLOSURE", "2025-08-04", "2025-08-19", "West Coast port closure holds Asia ocean freight, backlog 18 days", 749, 566, 11],
+  ["DIS-016", "SUPPLIER_DELAY", "2026-03-11", "2026-04-01", "Kestrel Manufacturing (CHINA) production stoppage, backlog 10 days", 48, 37, 14],
+  ["DIS-018", "SUPPLIER_DELAY", "2026-04-07", "2026-04-29", "Larkspur Supply (US-CENTRAL) production stoppage, backlog 16 days", 53, 45, 16],
+  ["DIS-019", "SUPPLIER_DELAY", "2026-04-17", "2026-05-04", "Norland Goods (CHINA) production stoppage, backlog 7 days", 83, 61, 8],
+  ["DIS-021", "SUPPLIER_DELAY", "2026-06-08", "2026-06-26", "Orchard Provisions (MEXICO) production stoppage, backlog 11 days", 42, 37, 10],
+  ["DIS-022", "SUPPLIER_DELAY", "2026-06-10", "2026-07-02", "Palisade Industries (VIETNAM) production stoppage, backlog 13 days", 61, 43, 15],
+  ["DIS-023", "SUPPLIER_DELAY", "2026-06-12", "2026-06-29", "Ridgeline Trading Co. (CHINA) production stoppage, backlog 9 days", 71, 52, 9],
+  ["DIS-028", "SUPPLIER_DELAY", "2026-07-20", "2026-08-08", "Saltmarsh Goods (US-EAST) production stoppage, backlog 8 days", 45, 28, 9],
+  ["DIS-029", "PORT_CLOSURE", "2026-07-22", "2026-08-05", "West Coast port closure holds Asia ocean freight, backlog 21 days", 742, 593, 14],
+  ["DIS-030", "PORT_CLOSURE", "2026-08-06", "2026-08-17", "West Coast port closure holds Asia ocean freight, backlog 12 days", 599, 378, 10],
+  ["DIS-032", "PORT_CLOSURE", "2026-08-23", "2026-08-31", "West Coast port closure holds Asia ocean freight, backlog 11 days", 261, 153, 9],
+  ["DIS-033", "SUPPLIER_DELAY", "2026-09-05", "2026-09-23", "Mesa Supply (MEXICO) production stoppage, backlog 10 days", 23, 18, 10],
+  ["DIS-035", "PORT_CLOSURE", "2026-10-10", "2026-10-26", "West Coast port closure holds Asia ocean freight, backlog 20 days", 805, 685, 18],
+  ["DIS-038", "SUPPLIER_DELAY", "2026-10-31", "2026-11-19", "Inlet Manufacturing (CHINA) production stoppage, backlog 12 days", 43, 8, 5],
 ];
 
 export const EVALUATION_ROWS: DisruptionResult[] = DISRUPTIONS.map(([disruptionId, kind, startDate, endDate, description, impacted, flagged, lead]) => ({
@@ -377,17 +390,17 @@ export const EVALUATION_ROWS: DisruptionResult[] = DISRUPTIONS.map(([disruptionI
 }));
 
 export const SEED_JOBS: Job[] = [
-  { kind: "OPTIMIZATION", id: "4a944545-2910-431b-b3d2-8319bd47a0f5", status: "SUCCEEDED", detail: "as of 2025-12-31 high=667 reorders=826 transfers=182 by pat.planner", startedAt: "2025-12-31T23:10:02Z", finishedAt: "2025-12-31T23:10:05Z" },
-  { kind: "FORECAST", id: "fd8ac1b7-b70a-4141-8a7e-9bde0b6eed44", status: "SUCCEEDED", detail: "demand-xgb-20251231-230222 origin=2025-12-31 by rik", startedAt: "2025-12-31T23:03:10Z", finishedAt: "2025-12-31T23:03:21Z" },
-  { kind: "TRAINING", id: "demand-xgb-20251231-230222", status: "ACTIVE", detail: "weekly WAPE 0.2095 vs baseline 0.2883", startedAt: "2025-12-31T23:02:22Z", finishedAt: "2025-12-31T23:02:22Z" },
-  { kind: "ETL", id: "b51c2d1e-6f0a-4c7f-9a52-0f7e1c9d2a11", status: "SUCCEEDED", detail: "erp-daily 2025-12-31 rows=8382 quarantined=81", startedAt: "2025-12-31T22:36:41Z", finishedAt: "2025-12-31T22:36:42Z" },
-  { kind: "ETL", id: "c2a1f8b9-1d3e-4b6a-8c0f-5e4d3c2b1a00", status: "PARTIAL", detail: "erp-daily 2025-03-18 rows=4106 quarantined=4002", startedAt: "2025-12-31T22:35:12Z", finishedAt: "2025-12-31T22:35:13Z" },
+  { kind: "OPTIMIZATION", id: "4a944545-2910-431b-b3d2-8319bd47a0f5", status: "SUCCEEDED", detail: "as of 2026-11-30 high=667 reorders=826 transfers=182 by pat.planner", startedAt: "2026-11-30T23:10:02Z", finishedAt: "2026-11-30T23:10:05Z" },
+  { kind: "FORECAST", id: "fd8ac1b7-b70a-4141-8a7e-9bde0b6eed44", status: "SUCCEEDED", detail: "demand-xgb-20261130-230222 origin=2026-11-30 by rik", startedAt: "2026-11-30T23:03:10Z", finishedAt: "2026-11-30T23:03:21Z" },
+  { kind: "TRAINING", id: "demand-xgb-20261130-230222", status: "ACTIVE", detail: "weekly WAPE 0.2095 vs baseline 0.2883", startedAt: "2026-11-30T23:02:22Z", finishedAt: "2026-11-30T23:02:22Z" },
+  { kind: "ETL", id: "b51c2d1e-6f0a-4c7f-9a52-0f7e1c9d2a11", status: "SUCCEEDED", detail: "erp-daily 2026-11-30 rows=8382 quarantined=81", startedAt: "2026-11-30T22:36:41Z", finishedAt: "2026-11-30T22:36:42Z" },
+  { kind: "ETL", id: "c2a1f8b9-1d3e-4b6a-8c0f-5e4d3c2b1a00", status: "PARTIAL", detail: "erp-daily 2026-02-15 rows=4106 quarantined=4002", startedAt: "2026-11-30T22:35:12Z", finishedAt: "2026-11-30T22:35:13Z" },
 ];
 
 export const SEED_AUDIT: AuditEntry[] = [
   {
     auditId: 1,
-    occurredAt: "2025-12-31T23:10:05Z",
+    occurredAt: "2026-11-30T23:10:05Z",
     actor: "pat.planner",
     actorRoles: ["PLANNER"],
     action: "OPTIMIZATION_RUN",

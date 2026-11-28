@@ -1,7 +1,7 @@
 import { http, HttpResponse, type JsonBodyType } from "msw";
 import type { Decision, Recommendation, RecommendationStatus, Role, Summary, Warehouse } from "../api/types";
 import { FEED_COLUMNS, parseCsv } from "../pages/feedCsv";
-import { AS_OF, DEMO_USERS, EVALUATION_ROWS, PRODUCTS, WAREHOUSES, freshState, openOrdersFor, seriesFor, type MockState } from "./data";
+import { AS_OF, DEMO_USERS, arrivalIfApprovedToday, EVALUATION_ROWS, PRODUCTS, WAREHOUSES, freshState, openOrdersFor, seriesFor, type MockState } from "./data";
 
 let state: MockState = freshState();
 
@@ -234,6 +234,7 @@ export const handlers = [
     rec.version += 1;
     event(rec, from, user, body.comment ?? null, previousQuantity, quantity);
     if (draftOrderId) {
+      rec.expectedArrival = arrivalIfApprovedToday(rec.leadDays);
       state.orders.unshift({
         orderId: draftOrderId, kind: rec.kind === "TRANSFER" ? "TRANSFER" : "PURCHASE", recommendationId: rec.recommendationId, sku: rec.sku,
         productName: rec.productName, warehouseId: rec.warehouseId, sourceWarehouseId: rec.sourceWarehouseId, supplierId: rec.supplierId,

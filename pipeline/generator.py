@@ -582,8 +582,8 @@ def generate(root: str | Path, start: date, end: date, seed: int = SEED) -> dict
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate deterministic ERP feeds")
     parser.add_argument("--output", default="data")
-    parser.add_argument("--start", type=date.fromisoformat, default=date(2023, 1, 1))
-    parser.add_argument("--end", type=date.fromisoformat, default=date(2025, 12, 31))
+    parser.add_argument("--start", type=date.fromisoformat, default=date(2023, 12, 1))
+    parser.add_argument("--end", type=date.fromisoformat, default=date(2026, 11, 30))
     parser.add_argument("--seed", type=int, default=SEED)
     args = parser.parse_args()
     print(json.dumps(generate(args.output, args.start, args.end, args.seed)))

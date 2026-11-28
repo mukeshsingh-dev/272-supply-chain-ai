@@ -7,6 +7,8 @@ import com.supplychain.platform.api.Actor;
 import com.supplychain.platform.api.ApiException;
 import com.supplychain.platform.api.PageResponse;
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -18,17 +20,32 @@ import org.springframework.transaction.annotation.Transactional;
 public class RecommendationService {
     private static final List<String> STATUSES = List.of(
             "PENDING_REVIEW", "PENDING_MANAGER", "APPROVED", "REJECTED", "SUPERSEDED");
+    /**
+     * When a delivery lands. An open recommendation has not shipped yet, so it shows the arrival if it were
+     * approved today: the later of today and the run's data date, plus the truck or supplier days. Approval
+     * stores that date; decided recommendations keep the date stored then.
+     */
+    private static final String ARRIVAL = """
+            CASE WHEN r.status IN ('PENDING_REVIEW', 'PENDING_MANAGER')
+                THEN GREATEST(CAST(:today AS date), %s) + r.lead_days
+                ELSE r.expected_arrival END""";
     private final JdbcClient jdbc;
     private final SettingService settings;
     private final AuditService audit;
     private final ObjectMapper objectMapper;
+    private final Clock clock;
 
     public RecommendationService(
-            JdbcClient jdbc, SettingService settings, AuditService audit, ObjectMapper objectMapper) {
+            JdbcClient jdbc, SettingService settings, AuditService audit, ObjectMapper objectMapper, Clock clock) {
         this.jdbc = jdbc;
         this.settings = settings;
         this.audit = audit;
         this.objectMapper = objectMapper;
+        this.clock = clock;
+    }
+
+    private LocalDate today() {
+        return LocalDate.now(clock);
     }
 
     public PageResponse<Map<String, Object>> list(
@@ -86,7 +103,7 @@ public class RecommendationService {
                     r.source_warehouse_id AS "sourceWarehouseId", r.supplier_id AS "supplierId",
                     r.quantity, r.unit_cost AS "unitCost", r.line_value AS "totalValue",
                     r.freight_cost AS "freightCost", r.distance_miles AS "distanceMiles",
-                    r.lead_days AS "leadDays", r.expected_arrival AS "expectedArrival",
+                    r.lead_days AS "leadDays", %s AS "expectedArrival",
                     r.risk_level AS "riskLevel", r.reason, r.status, r.endorsed_by AS "endorsedBy",
                     r.decided_by AS "decidedBy", r.version, r.shipment_id AS "shipmentId",
                     r.stockout_date AS "stockoutDate", r.run_as_of AS "asOfDate"
@@ -94,7 +111,8 @@ public class RecommendationService {
                 JOIN page_cards c ON c.card = r.card
                 JOIN core.dim_product p ON p.sku = r.sku
                 ORDER BY %s, c.card, r.line_value DESC, r.created_at
-                """.formatted(order, order))
+                """.formatted(order, ARRIVAL.formatted("r.run_as_of"), order))
+                .param("today", today())
                 .param("statuses", statuses)
                 .param("kind", blankToNull(kind))
                 .param("warehouseId", blankToNull(warehouseId))
@@ -198,10 +216,15 @@ public class RecommendationService {
                 UPDATE app.recommendation
                 SET status = :status,
                     quantity = CASE WHEN recommendation_id = :id THEN :quantity ELSE quantity END,
-                    endorsed_by = :endorsedBy, decided_by = :decidedBy, version = version + 1, updated_at = now()
+                    endorsed_by = :endorsedBy, decided_by = :decidedBy, version = version + 1, updated_at = now(),
+                    expected_arrival = CASE WHEN :status = 'APPROVED'
+                        THEN GREATEST(CAST(:today AS date), (SELECT o.as_of_date FROM app.optimization_run o
+                            WHERE o.run_id = app.recommendation.run_id)) + lead_days
+                        ELSE expected_arrival END
                 WHERE recommendation_id IN (:ids) AND version = :version
                 """)
                 .param("status", to)
+                .param("today", today())
                 .param("id", current.get("recommendationId"))
                 .param("quantity", quantity)
                 .param("endorsedBy", endorsedBy)
@@ -420,17 +443,19 @@ public class RecommendationService {
                     r.source_warehouse_id AS "sourceWarehouseId", r.supplier_id AS "supplierId",
                     r.quantity, r.unit_cost AS "unitCost", r.freight_cost AS "freightCost",
                     r.distance_miles AS "distanceMiles", r.lead_days AS "leadDays",
-                    r.expected_arrival AS "expectedArrival", r.risk_level AS "riskLevel",
+                    %s AS "expectedArrival", r.risk_level AS "riskLevel",
                     r.reason, r.status, r.endorsed_by AS "endorsedBy", r.decided_by AS "decidedBy",
                     r.version, (r.quantity * r.unit_cost + COALESCE(r.freight_cost, 0)) AS "totalValue",
                     r.shipment_id AS "shipmentId"
                 FROM app.recommendation r JOIN core.dim_product p ON p.sku = r.sku
+                JOIN app.optimization_run o ON o.run_id = r.run_id
                 WHERE r.recommendation_id = :id
                    OR r.shipment_id = (SELECT shipment_id FROM app.recommendation WHERE recommendation_id = :id)
                 ORDER BY r.recommendation_id
                 FOR UPDATE OF r
-                """)
+                """.formatted(ARRIVAL.formatted("o.as_of_date")))
                 .param("id", id)
+                .param("today", today())
                 .query((rs, row) -> recommendationRow(rs))
                 .list();
         if (lines.isEmpty()) {
@@ -447,14 +472,16 @@ public class RecommendationService {
                     r.source_warehouse_id AS "sourceWarehouseId", r.supplier_id AS "supplierId",
                     r.quantity, r.unit_cost AS "unitCost", r.freight_cost AS "freightCost",
                     r.distance_miles AS "distanceMiles", r.lead_days AS "leadDays",
-                    r.expected_arrival AS "expectedArrival", r.risk_level AS "riskLevel",
+                    %s AS "expectedArrival", r.risk_level AS "riskLevel",
                     r.reason, r.status, r.endorsed_by AS "endorsedBy", r.decided_by AS "decidedBy",
                     r.version, (r.quantity * r.unit_cost + COALESCE(r.freight_cost, 0)) AS "totalValue",
                     r.shipment_id AS "shipmentId"
                 FROM app.recommendation r JOIN core.dim_product p ON p.sku = r.sku
+                JOIN app.optimization_run o ON o.run_id = r.run_id
                 WHERE r.recommendation_id = :id
-                """ + suffix)
+                """.formatted(ARRIVAL.formatted("o.as_of_date")) + suffix)
                 .param("id", id)
+                .param("today", today())
                 .query((rs, row) -> recommendationRow(rs))
                 .optional()
                 .orElseThrow(() -> ApiException.notFound("recommendation " + id + " was not found"));

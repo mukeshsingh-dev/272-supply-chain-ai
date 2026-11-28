@@ -211,6 +211,31 @@ class PlatformApiIntegrationTest {
     }
 
     @Test
+    void approvalCountsTheArrivalFromTheDayItIsApproved() throws Exception {
+        // The run's data ends 2025-12-31, long before today: the supplier's 4 days start today.
+        UUID late = createRecommendation(12, "PENDING_REVIEW", null);
+        LocalDate expected = LocalDate.now(java.time.ZoneId.of("America/Los_Angeles")).plusDays(4);
+        mockMvc.perform(get("/api/v1/recommendations/{id}", late)
+                        .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_PLANNER"))))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        "$.recommendation.expectedArrival").value(org.hamcrest.Matchers.startsWith(expected.toString())));
+        mockMvc.perform(approveAs(late, "pat.planner", "PLANNER", "\"1\"", "{}")).andExpect(status().isOk());
+        assertEquals(expected, jdbc.queryForObject(
+                "SELECT expected_arrival FROM app.draft_order WHERE recommendation_id = ?", LocalDate.class, late));
+        assertEquals(expected, jdbc.queryForObject(
+                "SELECT expected_arrival FROM app.recommendation WHERE recommendation_id = ?", LocalDate.class, late));
+
+        // A run whose data date is ahead of today (feeds loaded early) counts from that date instead.
+        UUID early = createRecommendation(12, "PENDING_REVIEW", null);
+        jdbc.update("UPDATE app.optimization_run SET as_of_date = '2099-01-01' "
+                + "WHERE run_id = (SELECT run_id FROM app.recommendation WHERE recommendation_id = ?)", early);
+        mockMvc.perform(approveAs(early, "pat.planner", "PLANNER", "\"1\"", "{}")).andExpect(status().isOk());
+        assertEquals(LocalDate.of(2099, 1, 5), jdbc.queryForObject(
+                "SELECT expected_arrival FROM app.draft_order WHERE recommendation_id = ?", LocalDate.class, early));
+    }
+
+    @Test
     void plannerEndorsesOverLimitForSupplyManager() throws Exception {
         UUID recommendationId = createRecommendation(1200, "PENDING_REVIEW", null);
 
