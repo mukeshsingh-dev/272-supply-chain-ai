@@ -162,6 +162,8 @@ export interface Recommendation {
   shipmentId?: string | null;
   /** When the product runs out at the destination warehouse; only set in inbox lists. */
   stockoutDate?: string | null;
+  /** The optimization run's "today": the date its data runs to. Only set in inbox lists. */
+  asOfDate?: string | null;
 }
 
 export interface RecommendationEvent {

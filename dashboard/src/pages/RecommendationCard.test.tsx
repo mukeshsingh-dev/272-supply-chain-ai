@@ -67,6 +67,21 @@ describe("truck card", () => {
     expect(screen.getByText(/3 days before the truck/)).toBeInTheDocument();
   });
 
+  it("says a product is already out when it runs out before the run's today", async () => {
+    const out = { ...lines[0], asOfDate: "2026-01-03", stockoutDate: "2026-01-01", expectedArrival: "2026-01-06" };
+    renderAs("pat.planner", <RecommendationCard rec={out} plannerLimit={10000} />, "/approvals");
+    expect(await screen.findByText("Already out")).toBeInTheDocument();
+    expect(screen.getByText(/already out, truck refills Jan 6, 2026/)).toBeInTheDocument();
+    expect(screen.queryByText("Arrives after stockout")).not.toBeInTheDocument();
+  });
+
+  it("counts lateness from the same today when the product runs out later", async () => {
+    const late = { ...lines[0], asOfDate: "2026-01-03", stockoutDate: "2026-01-04", expectedArrival: "2026-01-06" };
+    renderAs("pat.planner", <RecommendationCard rec={late} plannerLimit={10000} />, "/approvals");
+    expect(await screen.findByText("Arrives after stockout")).toBeInTheDocument();
+    expect(screen.getByText(/runs out Jan 4, 2026, 2 days before the truck/)).toBeInTheDocument();
+  });
+
   it("shows a single transfer as a truck too, without checkboxes", async () => {
     renderAs("pat.planner", <RecommendationCard rec={lines[0]} plannerLimit={10000} />, "/approvals");
     expect(await screen.findByRole("heading", { name: /^Truck TRK-/ })).toBeInTheDocument();

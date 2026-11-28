@@ -51,8 +51,9 @@ public class RecommendationService {
                 WITH filtered AS (
                     SELECT r.*, COALESCE(r.shipment_id, r.recommendation_id) AS card,
                         r.quantity * r.unit_cost + COALESCE(r.freight_cost, 0) AS line_value,
-                        ra.projected_stockout_date AS stockout_date
+                        ra.projected_stockout_date AS stockout_date, o.as_of_date AS run_as_of
                     FROM app.recommendation r
+                    JOIN app.optimization_run o ON o.run_id = r.run_id
                     LEFT JOIN app.risk_assessment ra
                         ON ra.run_id = r.run_id AND ra.sku = r.sku AND ra.warehouse_id = r.warehouse_id
                     WHERE r.status IN (:statuses)
@@ -88,7 +89,7 @@ public class RecommendationService {
                     r.lead_days AS "leadDays", r.expected_arrival AS "expectedArrival",
                     r.risk_level AS "riskLevel", r.reason, r.status, r.endorsed_by AS "endorsedBy",
                     r.decided_by AS "decidedBy", r.version, r.shipment_id AS "shipmentId",
-                    r.stockout_date AS "stockoutDate"
+                    r.stockout_date AS "stockoutDate", r.run_as_of AS "asOfDate"
                 FROM filtered r
                 JOIN page_cards c ON c.card = r.card
                 JOIN core.dim_product p ON p.sku = r.sku
@@ -103,6 +104,7 @@ public class RecommendationService {
                 .query((rs, row) -> {
                     Map<String, Object> item = recommendationRow(rs);
                     item.put("stockoutDate", rs.getObject("stockoutDate"));
+                    item.put("asOfDate", rs.getObject("asOfDate"));
                     return item;
                 })
                 .list();

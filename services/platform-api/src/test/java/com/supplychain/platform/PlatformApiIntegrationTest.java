@@ -551,6 +551,7 @@ class PlatformApiIntegrationTest {
         for (var item : items) {
             org.junit.jupiter.api.Assertions.assertEquals("TEST-0001", item.get("sku").asText());
             org.junit.jupiter.api.Assertions.assertTrue(item.has("stockoutDate"));
+            org.junit.jupiter.api.Assertions.assertEquals("2025-12-31", item.get("asOfDate").asText().substring(0, 10));
             String card = item.get("shipmentId").isNull() ? item.get("recommendationId").asText() : item.get("shipmentId").asText();
             cardValues.merge(card, item.get("totalValue").asDouble(), Double::sum);
         }

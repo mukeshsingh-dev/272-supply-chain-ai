@@ -29,3 +29,8 @@ export function canDecide(rec: Recommendation, who: Decider): boolean {
   const open = rec.status === "PENDING_REVIEW" || rec.status === "PENDING_MANAGER";
   return open && decisionBlocker(rec, who) === null;
 }
+
+/** A short, stable name for the truck a transfer travels on, taken from its shipment. */
+export function truckId(rec: Pick<Recommendation, "shipmentId" | "recommendationId">): string {
+  return `TRK-${(rec.shipmentId ?? rec.recommendationId).replace(/-/g, "").slice(0, 6).toUpperCase()}`;
+}

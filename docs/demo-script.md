@@ -66,7 +66,7 @@ The rows stay loaded, so **don't rehearse the upload on AWS**: each upload, even
 - **Show:** open one high-risk item. "When does it run out?" projects stock day by day from the forecast, with and without the suggested truck or reorder, and the suggestion itself can be approved right there.
 - **Show:** Supply map with pending transfers between warehouses.
 - **Say:** the optimizer checked 3,960 product–warehouse cells. 610 run out before the supplier could deliver; the 35 most urgent stay **High** and each gets a suggestion, and the rest show as **Medium** without one, so planners get a short list (the `high_risk_limit` setting). It suggests a transfer when another warehouse has spare stock and can deliver faster than the supplier, otherwise a reorder. In this run every one of the 35 could be covered by a transfer: 24 transfers on 17 trucks, no reorders.
-- **Expect the question about the red "Arrives after stockout" chip** (it is on every card). These 35 products already run out on Jan 1, the day after the data ends, so nothing can arrive in time. The transfer is still the fastest way back in stock, and the chip tells the planner how long the gap is, so they can expedite or warn the store.
+- **Expect the question about the red "Already out" chip** (it is on most cards). Each card counts from the run's "today": a product projected to run out on or before today shows "already out, truck refills Jan 6"; one that runs out later but before the truck lands shows "Arrives after stockout" and by how many days. Either way the transfer is the fastest way back in stock: a transfer is only suggested when it beats the supplier.
 
 ### 5. Approval workflow (2 min) — Approvals
 

@@ -7,7 +7,7 @@ import type { Recommendation } from "../api/types";
 import { useSession } from "../auth/session";
 import { RiskChip } from "../components/RiskChip";
 import { useToast } from "../components/toastContext";
-import { decisionBlocker } from "./shipments";
+import { decisionBlocker, truckId } from "./shipments";
 
 function History({ id }: { id: string }) {
   const detail = useQuery({ queryKey: ["recommendation", id], queryFn: ({ signal }) => api.recommendation(id, signal) });
@@ -32,18 +32,31 @@ function History({ id }: { id: string }) {
 
 const RISK_ORDER = { HIGH: 0, MEDIUM: 1, LOW: 2 } as const;
 
-/** A short, stable name for the truck a transfer travels on, taken from its shipment. */
-function truckId(rec: Pick<Recommendation, "shipmentId" | "recommendationId">): string {
-  return `TRK-${(rec.shipmentId ?? rec.recommendationId).replace(/-/g, "").slice(0, 6).toUpperCase()}`;
-}
 
 const products = (n: number) => `${n} product${n === 1 ? "" : "s"}`;
 
-/** Days a delivery lands after the product runs out at the destination; 0 when it is on time or unknown. */
-function daysLate(line: Recommendation): number {
-  if (!line.stockoutDate || !line.expectedArrival) return 0;
-  const late = (Date.parse(line.expectedArrival.slice(0, 10)) - Date.parse(line.stockoutDate.slice(0, 10))) / 86_400_000;
-  return Math.max(0, Math.round(late));
+const day = (value: string) => Date.parse(value.slice(0, 10));
+
+/**
+ * Where the delivery stands against the stockout, both counted from the run's "today" (its as-of date).
+ * "out": the product has already run out by today, so the delivery refills an empty shelf.
+ * "late": it runs out after today but before the delivery lands, by `days`.
+ */
+function timing(line: Recommendation): { kind: "out" | "late" | "ok"; days: number } {
+  if (!line.stockoutDate || !line.expectedArrival) return { kind: "ok", days: 0 };
+  if (line.asOfDate && day(line.stockoutDate) <= day(line.asOfDate)) return { kind: "out", days: 0 };
+  const late = Math.round((day(line.expectedArrival) - day(line.stockoutDate)) / 86_400_000);
+  return late > 0 ? { kind: "late", days: late } : { kind: "ok", days: 0 };
+}
+
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** The short note shown next to a product: when it runs out compared with the delivery. */
+function timingNote(line: Recommendation, delivery: "truck" | "delivery"): string {
+  const t = timing(line);
+  if (t.kind === "out") return `already out, ${delivery} refills ${fmt.date(line.expectedArrival)}`;
+  if (t.kind === "late") return `runs out ${fmt.date(line.stockoutDate)}, ${plural(t.days, "day")} before the ${delivery}`;
+  return `runs out ${fmt.date(line.stockoutDate)}`;
 }
 
 export function RecommendationCard({
@@ -87,7 +100,8 @@ export function RecommendationCard({
   const lineIds = partial ? selected.map((line) => line.recommendationId) : undefined;
   const target = selected[0] ?? rec;
   const name = truck ? `truck ${truckId(rec)}` : rec.productName;
-  const lateLines = all.filter((line) => daysLate(line) > 0);
+  const outLines = all.filter((line) => timing(line).kind === "out");
+  const lateLines = all.filter((line) => timing(line).kind === "late");
   const leftOver = partial ? ` ${products(all.length - selected.length)} stay waiting on a new truck.` : "";
 
   const refresh = () => {
@@ -180,8 +194,13 @@ export function RecommendationCard({
           {partial && <span className="muted" style={{ fontSize: 13 }}>Ticked: {fmt.money(decisionValue)}</span>}
           <span className="btn-row" style={{ gap: 4 }}>
             <RiskChip level={riskLevel} />
+            {open && outLines.length > 0 && (
+              <span className="chip high" title="Projected to be out of stock by today; the delivery refills it">
+                {multi ? `${outLines.length} already out` : "Already out"}
+              </span>
+            )}
             {open && lateLines.length > 0 && (
-              <span className="chip high" title="The delivery lands after the projected stockout at the destination">
+              <span className="chip high" title="Runs out after today but before the delivery lands">
                 {multi ? `${lateLines.length} arrive after stockout` : "Arrives after stockout"}
               </span>
             )}
@@ -235,9 +254,8 @@ export function RecommendationCard({
                       <div className="cell-sub">
                         <span className="mono">{line.sku}</span>
                         {line.stockoutDate && (
-                          <span style={daysLate(line) > 0 ? { color: "var(--high)" } : undefined}>
-                            {" "}· runs out {fmt.date(line.stockoutDate)}
-                            {daysLate(line) > 0 && `, ${daysLate(line)} day${daysLate(line) === 1 ? "" : "s"} before the truck`}
+                          <span style={timing(line).kind !== "ok" ? { color: "var(--high)" } : undefined}>
+                            {" "}· {timingNote(line, "truck")}
                           </span>
                         )}
                       </div>
@@ -276,9 +294,8 @@ export function RecommendationCard({
         )}
         <span>Arrives {fmt.date(rec.expectedArrival)}</span>
         {!truck && rec.stockoutDate && (
-          <span style={daysLate(rec) > 0 ? { color: "var(--high)" } : undefined}>
-            Runs out {fmt.date(rec.stockoutDate)}
-            {daysLate(rec) > 0 && `, ${daysLate(rec)} day${daysLate(rec) === 1 ? "" : "s"} before delivery`}
+          <span style={timing(rec).kind !== "ok" ? { color: "var(--high)" } : undefined}>
+            {timingNote(rec, "delivery").replace(/^./, (c) => c.toUpperCase())}
           </span>
         )}
         {!truck && <span>{fmt.cents(rec.unitCost)} per unit</span>}

@@ -210,6 +210,16 @@ tr.clickable:hover td { background: var(--surface-2); }
 .map-nation { fill: none; stroke: var(--map-edge); stroke-width: 1.2; }
 .map-flow { fill: none; stroke: var(--accent); stroke-opacity: 0.75; stroke-linecap: round; }
 .map-flow-head { fill: var(--accent); }
+.map-flow.pending { stroke-dasharray: 6 5; }
+.map-flow.approved { stroke: var(--low); stroke-opacity: 1; }
+.map-flow-head.approved { fill: var(--low); }
+.map-flow-hit { fill: none; stroke: transparent; stroke-width: 16; pointer-events: stroke; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.map-flow-hit:focus-visible { outline: none; stroke: var(--focus); stroke-opacity: 0.35; }
+.route-truck { display: grid; gap: 6px; padding-top: 12px; border-top: 1px solid var(--line); }
+.route-truck table td, .route-truck table th { padding: 6px 8px; }
+.legend i.legend-line { width: 18px; height: 0; border-radius: 0; border-top: 3px solid var(--accent); vertical-align: 3px; }
+.legend i.legend-line.pending { border-top-style: dashed; }
+.legend i.legend-line.approved { border-top-color: var(--low); }
 .map-wh { cursor: pointer; }
 .map-wh:focus-visible circle.ring { stroke: var(--focus); stroke-width: 3; }
 .map-label { font-family: var(--mono); font-size: 14px; font-weight: 500; fill: var(--ink); paint-order: stroke; stroke: var(--surface); stroke-width: 3px; }

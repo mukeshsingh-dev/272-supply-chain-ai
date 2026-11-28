@@ -4,11 +4,13 @@ import { Link } from "react-router-dom";
 import { api } from "../api/endpoints";
 import { fmt } from "../api/format";
 import type { Warehouse } from "../api/types";
+import type { Flow } from "../map/flows";
+import { groupShipments, truckId } from "./shipments";
 import { PageHead } from "../components/PageHead";
 import { RiskChip } from "../components/RiskChip";
 import { Empty, ErrorState, Loading } from "../components/States";
 import { BORDER_PATH, MAP_HEIGHT, MAP_WIDTH, NATION_PATH, STATE_PATHS, project } from "../map/geo";
-import { aggregateFlows } from "../map/flows";
+import { aggregateFlows, inTransit } from "../map/flows";
 import { TransferFlows } from "../map/TransferFlows";
 import { WarehouseMarker } from "../map/WarehouseMarker";
 
@@ -74,26 +76,106 @@ function WarehousePanel({ warehouse }: { warehouse: Warehouse }) {
   );
 }
 
+/** What is moving on one route: each truck, what it carries, how many units and what it is worth. */
+function RoutePanel({ flow, onClose }: { flow: Flow; onClose: () => void }) {
+  const trucks = groupShipments(flow.lines).sort((a, b) => a[0].expectedArrival.localeCompare(b[0].expectedArrival));
+  const approved = flow.status === "approved";
+  return (
+    <div className="panel" style={{ display: "grid", gap: 12, alignContent: "start" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "start" }}>
+        <div>
+          <div className="eyebrow">{approved ? "Approved, on the way" : "Waiting for approval"}</div>
+          <h2>
+            {flow.source.warehouseId} → {flow.destination.warehouseId}
+          </h2>
+          <p className="muted">
+            {flow.source.city} to {flow.destination.city}
+          </p>
+        </div>
+        <button type="button" className="btn small" onClick={onClose}>
+          Close
+        </button>
+      </div>
+      <div className="dl">
+        <div><dt>Trucks</dt><dd className="num">{trucks.length}</dd></div>
+        <div><dt>Products</dt><dd className="num">{flow.lines.length}</dd></div>
+        <div><dt>Units</dt><dd className="num">{fmt.int(flow.quantity)}</dd></div>
+        <div><dt>Total value</dt><dd className="num">{fmt.money(flow.value)}</dd></div>
+      </div>
+      {trucks.map((lines) => {
+        const first = lines[0];
+        const units = lines.reduce((sum, line) => sum + line.quantity, 0);
+        const value = lines.reduce((sum, line) => sum + line.totalValue, 0);
+        const freight = lines.reduce((sum, line) => sum + (line.freightCost ?? 0), 0);
+        return (
+          <section key={first.shipmentId ?? first.recommendationId} className="route-truck">
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+              <strong className="mono">Truck {truckId(first)}</strong>
+              <span className={`chip ${approved ? "low" : "accent"}`}>Arrives {fmt.date(first.expectedArrival)}</span>
+            </div>
+            <div className="muted" style={{ fontSize: 13 }}>
+              {fmt.int(units)} units · {fmt.money(value)} incl. {fmt.money(freight)} freight
+              {approved && first.decidedBy ? ` · approved by ${first.decidedBy}` : ""}
+            </div>
+            <table>
+              <thead>
+                <tr><th>Product</th><th className="num">Units</th><th className="num">Value</th></tr>
+              </thead>
+              <tbody>
+                {lines.map((line) => (
+                  <tr key={line.recommendationId}>
+                    <td>
+                      <div className="cell-title">{line.productName}</div>
+                      <div className="cell-sub mono">{line.sku}</div>
+                    </td>
+                    <td className="num">{fmt.int(line.quantity)}</td>
+                    <td className="num">{fmt.money(line.quantity * line.unitCost)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        );
+      })}
+      <Link to={approved ? "/orders" : `/approvals?warehouseId=${flow.destination.warehouseId}`}>
+        {approved ? "See the draft orders" : `Decide in Approvals (${flow.destination.warehouseId})`}
+      </Link>
+    </div>
+  );
+}
+
 export function SupplyMap() {
   const warehouses = useQuery({ queryKey: ["warehouses"], queryFn: ({ signal }) => api.warehouses(signal) });
   const transfers = useQuery({
     queryKey: ["recommendations", "transfers", "open"],
     queryFn: ({ signal }) => api.recommendations({ status: "PENDING_REVIEW,PENDING_MANAGER", kind: "TRANSFER", page: 0, size: 500 }, signal),
   });
+  const approved = useQuery({
+    queryKey: ["recommendations", "transfers", "approved"],
+    queryFn: ({ signal }) => api.recommendations({ status: "APPROVED", kind: "TRANSFER", page: 0, size: 500 }, signal),
+  });
+  const summary = useQuery({ queryKey: ["summary"], queryFn: ({ signal }) => api.summary(signal) });
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showFlows, setShowFlows] = useState(true);
   const [activeFlow, setActiveFlow] = useState<string | null>(null);
+  const [selectedFlow, setSelectedFlow] = useState<string | null>(null);
 
   if (warehouses.isLoading) return <Loading />;
   if (warehouses.error || !warehouses.data) return <ErrorState error={warehouses.error} retry={() => void warehouses.refetch()} />;
-  const flows = aggregateFlows(transfers.data?.items ?? [], warehouses.data);
+  const moving = inTransit(approved.data?.items ?? [], summary.data?.optimization?.asOfDate);
+  const flows = [
+    ...aggregateFlows(transfers.data?.items ?? [], warehouses.data, "pending"),
+    ...aggregateFlows(moving, warehouses.data, "approved"),
+  ];
+  const route = flows.find((flow) => flow.key === selectedFlow) ?? null;
   const selected = warehouses.data.find((w) => w.warehouseId === selectedId) ?? [...warehouses.data].sort((a, b) => b.high - a.high)[0];
 
   return (
     <>
       <PageHead eyebrow="8 distribution centers" title="Supply map">
-        Each ring shows the risk mix at a warehouse; the number in the middle is how many products are high risk. Arrows are
-        transfers waiting for approval, thicker for more units.
+        Each ring shows the risk mix at a warehouse; the number in the middle is how many products are high risk. Dashed blue
+        arrows are transfers waiting for approval; solid green arrows are approved transfers still on the way. Click an arrow or a
+        row to see its trucks, products, units and value.
       </PageHead>
       <div className="map-layout">
         <div className="panel">
@@ -105,7 +187,7 @@ export function SupplyMap() {
               <path d={BORDER_PATH} className="map-land" fill="none" />
               <path d={NATION_PATH} className="map-nation" />
             </g>
-            {showFlows && <TransferFlows flows={flows} active={activeFlow} onHover={setActiveFlow} />}
+            {showFlows && <TransferFlows flows={flows} warehouses={warehouses.data} active={activeFlow} selected={selectedFlow} onHover={setActiveFlow} onSelect={setSelectedFlow} />}
             {warehouses.data.map((w) => {
               const point = project(w.longitude, w.latitude);
               if (!point) return null;
@@ -116,7 +198,10 @@ export function SupplyMap() {
                   x={point[0]}
                   y={point[1]}
                   selected={selected?.warehouseId === w.warehouseId}
-                  onSelect={() => setSelectedId(w.warehouseId)}
+                  onSelect={() => {
+                    setSelectedId(w.warehouseId);
+                    setSelectedFlow(null);
+                  }}
                 />
               );
             })}
@@ -126,7 +211,8 @@ export function SupplyMap() {
               <span><i style={{ background: "var(--high)" }} />High risk</span>
               <span><i style={{ background: "var(--medium)" }} />Medium</span>
               <span><i style={{ background: "var(--low)" }} />Low</span>
-              <span><i style={{ background: "var(--accent)", borderRadius: 2, height: 4 }} />Pending transfer</span>
+              <span><i className="legend-line pending" />Waiting for approval</span>
+              <span><i className="legend-line approved" />Approved, on the way</span>
             </span>
             <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
               <input id="show-flows" type="checkbox" checked={showFlows} onChange={(event) => setShowFlows(event.target.checked)} />
@@ -134,11 +220,13 @@ export function SupplyMap() {
             </label>
           </div>
           {transfers.error && <ErrorState error={transfers.error} retry={() => void transfers.refetch()} />}
+          {approved.error && <ErrorState error={approved.error} retry={() => void approved.refetch()} />}
           {showFlows && flows.length > 0 && (
             <div className="table-wrap" style={{ marginTop: 12 }}>
               <table>
                 <thead>
                   <tr>
+                    <th>Status</th>
                     <th>From</th>
                     <th>To</th>
                     <th className="num">Transfers</th>
@@ -150,10 +238,22 @@ export function SupplyMap() {
                   {flows.map((flow) => (
                     <tr
                       key={flow.key}
+                      className="clickable"
+                      tabIndex={0}
+                      aria-label={`Show trucks from ${flow.source.warehouseId} to ${flow.destination.warehouseId}`}
+                      onClick={() => setSelectedFlow(flow.key)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") setSelectedFlow(flow.key);
+                      }}
                       onMouseEnter={() => setActiveFlow(flow.key)}
                       onMouseLeave={() => setActiveFlow(null)}
-                      style={{ background: activeFlow === flow.key ? "var(--accent-soft)" : undefined }}
+                      style={{ background: activeFlow === flow.key || selectedFlow === flow.key ? "var(--accent-soft)" : undefined }}
                     >
+                      <td>
+                        <span className={`chip ${flow.status === "approved" ? "low" : "accent"}`}>
+                          {flow.status === "approved" ? "Approved" : "Waiting"}
+                        </span>
+                      </td>
                       <td className="mono">{flow.source.warehouseId}</td>
                       <td className="mono">{flow.destination.warehouseId}</td>
                       <td className="num">{flow.orders}</td>
@@ -165,9 +265,9 @@ export function SupplyMap() {
               </table>
             </div>
           )}
-          {showFlows && transfers.data && flows.length === 0 && <Empty title="No transfers waiting for approval" />}
+          {showFlows && transfers.data && flows.length === 0 && <Empty title="No transfers waiting or on the way" />}
         </div>
-        {selected && <WarehousePanel warehouse={selected} />}
+        {route ? <RoutePanel flow={route} onClose={() => setSelectedFlow(null)} /> : selected && <WarehousePanel warehouse={selected} />}
       </div>
     </>
   );
