@@ -42,6 +42,22 @@ class TransferPlannerTest {
     }
 
     @Test
+    void skipsSourcesWhoseTruckLandsAfterTheStockout() {
+        List<TransferPlanner.WarehouseSurplus> sources = List.of(
+                new TransferPlanner.WarehouseSurplus("WH-CHI", 41.8781, -87.6298, 25),
+                new TransferPlanner.WarehouseSurplus("WH-BOS", 42.3601, -71.0589, 10));
+
+        List<TransferPlanner.Transfer> twoDays = TransferPlanner.plan(
+                "WH-EWR", 40.7357, -74.1724, 30, 5, 1.25, sources, 2);
+        assertEquals(1, twoDays.size());
+        assertEquals("WH-BOS", twoDays.getFirst().sourceWarehouseId());
+        assertEquals(2, twoDays.getFirst().transitDays());
+
+        assertTrue(TransferPlanner.plan("WH-EWR", 40.7357, -74.1724, 30, 5, 1.25, sources, 1).isEmpty());
+        assertEquals(2, TransferPlanner.plan("WH-EWR", 40.7357, -74.1724, 30, 5, 1.25, sources, null).size());
+    }
+
+    @Test
     void computesZeroDistanceForSameCoordinates() {
         assertEquals(0, TransferPlanner.haversineMiles(40.0, -70.0, 40.0, -70.0));
     }

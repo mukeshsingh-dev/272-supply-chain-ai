@@ -29,18 +29,21 @@ public class OptimizationService {
     private final AuditService audit;
     private final ObjectMapper objectMapper;
     private final ApplicationEventPublisher events;
+    private final java.time.Clock clock;
 
     public OptimizationService(
             JdbcClient jdbc,
             JdbcTemplate jdbcTemplate,
             AuditService audit,
             ObjectMapper objectMapper,
-            ApplicationEventPublisher events) {
+            ApplicationEventPublisher events,
+            java.time.Clock clock) {
         this.jdbc = jdbc;
         this.jdbcTemplate = jdbcTemplate;
         this.audit = audit;
         this.objectMapper = objectMapper;
         this.events = events;
+        this.clock = clock;
     }
 
     @Transactional
@@ -51,6 +54,10 @@ public class OptimizationService {
             throw ApiException.conflict("no inventory and demand cells are available for optimization");
         }
         LocalDate asOfDate = cells.stream().map(Cell::asOfDate).max(LocalDate::compareTo).orElseThrow();
+        // A truck can leave no earlier than today or the data's date, whichever is later; the inbox counts
+        // arrivals from the same day, so a suggestion that is on time here is on time on the card.
+        LocalDate today = LocalDate.now(clock);
+        LocalDate dispatchDate = today.isAfter(asOfDate) ? today : asOfDate;
         double safetyDays = setting("safety_days", 7);
         int overstockDays = (int) setting("overstock_days", 90);
         double freightRate = setting("freight_cost_per_mile", 1.25);
@@ -78,7 +85,7 @@ public class OptimizationService {
             evaluated.put(new CellKey(cell.sku(), cell.warehouseId()), new EvaluatedCell(cell, assessment));
         }
         if (highRiskLimit > 0) {
-            limitHighRisks(evaluated, highRiskLimit);
+            limitHighRisks(evaluated, highRiskLimit, dispatchDate, freightRate);
         }
         for (EvaluatedCell result : evaluated.values()) {
             RiskEngine.Assessment assessment = result.assessment();
@@ -137,7 +144,7 @@ public class OptimizationService {
         int superseded = supersedePendingRecommendations();
         List<String> recommendedLevels = highRiskLimit > 0 ? List.of("HIGH") : List.of("HIGH", "MEDIUM");
         List<NewRecommendation> recommendations =
-                buildRecommendations(runId, evaluated, freightRate, asOfDate, recommendedLevels);
+                buildRecommendations(runId, evaluated, freightRate, dispatchDate, recommendedLevels);
         insertRecommendations(recommendations);
         long reorders = recommendations.stream().filter(value -> "REORDER".equals(value.kind())).count();
         long transfers = recommendations.stream().filter(value -> "TRANSFER".equals(value.kind())).count();
@@ -277,7 +284,7 @@ public class OptimizationService {
             UUID runId,
             Map<CellKey, EvaluatedCell> cells,
             double freightRate,
-            LocalDate asOfDate,
+            LocalDate dispatchDate,
             List<String> recommendedLevels) {
         List<NewRecommendation> result = new ArrayList<>();
         Map<String, List<EvaluatedCell>> bySku = cells.values().stream()
@@ -289,16 +296,6 @@ public class OptimizationService {
                 continue;
             }
             Cell cell = target.cell();
-            List<TransferPlanner.WarehouseSurplus> surplus = bySku.getOrDefault(cell.sku(), List.of()).stream()
-                    .filter(other -> !other.cell().warehouseId().equals(cell.warehouseId()))
-                    .map(other -> new TransferPlanner.WarehouseSurplus(
-                            other.cell().warehouseId(),
-                            other.cell().latitude(),
-                            other.cell().longitude(),
-                            Math.max(0, other.cell().onHand() + other.cell().onOrder()
-                                    - other.assessment().reorderPoint())))
-                    .filter(other -> other.surplus() > 0)
-                    .toList();
             List<TransferPlanner.Transfer> transfers = TransferPlanner.plan(
                     cell.warehouseId(),
                     cell.latitude(),
@@ -306,7 +303,8 @@ public class OptimizationService {
                     assessment.recommendedQuantity(),
                     cell.leadTimeDays(),
                     freightRate,
-                    surplus);
+                    surplusElsewhere(bySku, cell),
+                    transferDeadline(assessment, dispatchDate));
             int transferred = 0;
             for (TransferPlanner.Transfer transfer : transfers) {
                 transferred += transfer.quantity();
@@ -323,13 +321,16 @@ public class OptimizationService {
                         transfer.freightCost(),
                         transfer.distanceMiles(),
                         transfer.transitDays(),
-                        asOfDate.plusDays(transfer.transitDays()),
+                        dispatchDate.plusDays(transfer.transitDays()),
                         assessment.riskLevel(),
                         "Transfer surplus stock to cover " + assessment.riskLevel().toLowerCase() + " risk",
                         null));
             }
+            // A truck that lands before the stockout covers the urgent need; a top-up reorder for the rest would
+            // land weeks later and read as late, so it is left to the normal buying cycle. A product no truck can
+            // reach still gets its reorder.
             int reorderQuantity = Math.max(0, assessment.recommendedQuantity() - transferred);
-            if (reorderQuantity > 0) {
+            if (reorderQuantity > 0 && transfers.isEmpty()) {
                 result.add(new NewRecommendation(
                         UUID.randomUUID(),
                         runId,
@@ -343,7 +344,7 @@ public class OptimizationService {
                         0,
                         0,
                         (int) Math.ceil(cell.leadTimeDays()),
-                        asOfDate.plusDays((long) Math.ceil(cell.leadTimeDays())),
+                        dispatchDate.plusDays((long) Math.ceil(cell.leadTimeDays())),
                         assessment.riskLevel(),
                         "Reorder to cover " + assessment.riskLevel().toLowerCase() + " risk",
                         null));
@@ -460,16 +461,76 @@ public class OptimizationService {
         });
     }
 
+    /** Stock other warehouses hold for this product above their own reorder point. */
+    private static List<TransferPlanner.WarehouseSurplus> surplusElsewhere(
+            Map<String, List<EvaluatedCell>> bySku, Cell cell) {
+        return bySku.getOrDefault(cell.sku(), List.of()).stream()
+                .filter(other -> !other.cell().warehouseId().equals(cell.warehouseId()))
+                .map(other -> new TransferPlanner.WarehouseSurplus(
+                        other.cell().warehouseId(),
+                        other.cell().latitude(),
+                        other.cell().longitude(),
+                        Math.max(0, other.cell().onHand() + other.cell().onOrder()
+                                - other.assessment().reorderPoint())))
+                .filter(other -> other.surplus() > 0)
+                .toList();
+    }
+
     /**
-     * Keeps only the {@code limit} most urgent high risks as HIGH: earliest projected stockout first, then the
-     * most demand value at risk. The rest become MEDIUM, so they stay visible without a suggestion each.
+     * The most truck days a transfer may take and still land on or before the stockout day. Null when there is
+     * no deadline: no stockout is projected, or the shelf is already empty and any truck refills it.
      */
-    private static void limitHighRisks(Map<CellKey, EvaluatedCell> evaluated, int limit) {
+    private static Integer transferDeadline(RiskEngine.Assessment assessment, LocalDate dispatchDate) {
+        LocalDate stockout = assessment.projectedStockoutDate();
+        if (stockout == null || !stockout.isAfter(dispatchDate)) {
+            return null;
+        }
+        return Math.toIntExact(java.time.temporal.ChronoUnit.DAYS.between(dispatchDate, stockout));
+    }
+
+    /** Whether a truck from some warehouse with spare stock can land before this product runs out. */
+    private static boolean reachableInTime(
+            EvaluatedCell target, Map<String, List<EvaluatedCell>> bySku, LocalDate dispatchDate, double freightRate) {
+        LocalDate stockout = target.assessment().projectedStockoutDate();
+        if (stockout == null) {
+            return true;
+        }
+        if (!stockout.isAfter(dispatchDate)) {
+            return false;
+        }
+        Cell cell = target.cell();
+        return !TransferPlanner.plan(
+                cell.warehouseId(),
+                cell.latitude(),
+                cell.longitude(),
+                Math.max(1, target.assessment().recommendedQuantity()),
+                cell.leadTimeDays(),
+                freightRate,
+                surplusElsewhere(bySku, cell),
+                transferDeadline(target.assessment(), dispatchDate)).isEmpty();
+    }
+
+    /**
+     * Keeps only the {@code limit} most urgent high risks as HIGH. Products a truck can still reach before they
+     * run out come first, because a suggestion that lands after the shelf is empty does not prevent the loss.
+     * Within each group: earliest projected stockout first, then the most demand value at risk. The rest become
+     * MEDIUM, so they stay visible without a suggestion each.
+     */
+    private static void limitHighRisks(
+            Map<CellKey, EvaluatedCell> evaluated, int limit, LocalDate dispatchDate, double freightRate) {
+        Map<String, List<EvaluatedCell>> bySku = evaluated.values().stream()
+                .collect(java.util.stream.Collectors.groupingBy(value -> value.cell().sku()));
+        Map<CellKey, Boolean> reachable = new java.util.HashMap<>();
+        evaluated.forEach((key, value) -> {
+            if ("HIGH".equals(value.assessment().riskLevel())) {
+                reachable.put(key, reachableInTime(value, bySku, dispatchDate, freightRate));
+            }
+        });
         List<Map.Entry<CellKey, EvaluatedCell>> ranked = evaluated.entrySet().stream()
                 .filter(entry -> "HIGH".equals(entry.getValue().assessment().riskLevel()))
                 .sorted(Comparator
-                        .comparing((Map.Entry<CellKey, EvaluatedCell> entry) ->
-                                        entry.getValue().assessment().projectedStockoutDate(),
+                        .comparing((Map.Entry<CellKey, EvaluatedCell> entry) -> !reachable.get(entry.getKey()))
+                        .thenComparing(entry -> entry.getValue().assessment().projectedStockoutDate(),
                                 Comparator.nullsLast(Comparator.naturalOrder()))
                         .thenComparing(entry -> entry.getValue().cell().meanDailyDemand()
                                         * entry.getValue().cell().unitCost().doubleValue(),
