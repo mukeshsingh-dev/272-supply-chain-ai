@@ -41,7 +41,7 @@ A 7 to 8 minute walkthrough of the full flow: data in, forecast, risk, recommend
 
 ### 2. Data platform (1 min) — signed in as `pat.planner`, Overview page
 
-- **Show:** the six-step strip across the top of Overview (Feeds → Quality → Forecast → Risk → Approvals → Orders). It is the story of the whole demo on one line; each step opens its page.
+- **Show:** the five-step strip across the top of Overview (Feeds → Quality → Risk → Approvals → Orders). It is the story of the whole demo on one line; each step opens its page.
 - **Show:** the Feeds step (about 9.7M rows loaded) and the Quality step (about 87.6k rows quarantined). Rehearsal uploads on Nov 28 added a few rows to both, so don't quote exact counts from the screen.
 - **Say:** the generator plants 87,602 known defects in three years of feeds. The ETL quarantined all 87,602 with the expected reason and missed none, checked by `eval.v_quality_gate_check`.
 - **Say:** loads are idempotent. Re-running a day doesn't duplicate rows, and bad files go to quarantine instead of stopping the pipeline.
@@ -58,9 +58,9 @@ Both inventory files were checked on the local stack on Nov 28, with the optimiz
 
 The rows stay loaded, so **don't rehearse the upload on AWS**: each upload, even a rejected one, uses up that date. Rehearse on the local stack. A second upload of the same file shows its rows as "Already loaded" and adds nothing. If Dec 1 gets used up before the demo, regenerate both files for the next day. After the inventory upload, the risk counts in step 4 below are slightly higher than the numbers quoted there.
 
-### 3. Forecasting (1 min) — Overview, Forecast step
+### 3. Forecasting (1 min) — Admin, Forecast models
 
-- **Show:** the Forecast step in the strip: weekly WAPE of 14.9% (15.0% on the local stack), against 22.5% for the seasonal-naive baseline, and "Passed gate". The model versions, and rolling back, are on the Admin page (sign in as `ada.admin`).
+- **Show:** the Forecast models table on the Admin page (sign in as `ada.admin`): the active model's weekly WAPE of 14.9% (15.0% on the local stack) against 22.5% for the seasonal-naive baseline, and "Passed" in the Gate column. That is about 85% weekly accuracy. Older versions can be rolled back from the same table.
 - **Say:** one global XGBoost model covers all 4,000 product-warehouse series. A model can only go live if it beats the baseline and stays under 25% error; Postgres enforces this, and rolling back means activating an older version.
 - **Say:** a forecast run goes through RabbitMQ to a worker and writes 112,000 forecast rows in about 20 seconds.
 

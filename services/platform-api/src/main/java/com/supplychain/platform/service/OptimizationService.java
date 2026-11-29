@@ -289,12 +289,21 @@ public class OptimizationService {
         List<NewRecommendation> result = new ArrayList<>();
         Map<String, List<EvaluatedCell>> bySku = cells.values().stream()
                 .collect(java.util.stream.Collectors.groupingBy(value -> value.cell().sku()));
-        for (EvaluatedCell target : cells.values()) {
+        // Spare units each source still has in this run. A truck's load comes off its source before the next
+        // shortage is planned, so two trucks never promise the same units and no source is left short.
+        Map<CellKey, Integer> spare = new java.util.HashMap<>();
+        cells.forEach((key, value) -> spare.put(key, shelfSurplus(value)));
+        List<EvaluatedCell> targets = cells.values().stream()
+                .filter(value -> value.assessment().recommendedQuantity() > 0
+                        && recommendedLevels.contains(value.assessment().riskLevel()))
+                .sorted(Comparator
+                        .comparing((EvaluatedCell value) -> value.assessment().projectedStockoutDate(),
+                                Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(value -> value.cell().sku())
+                        .thenComparing(value -> value.cell().warehouseId()))
+                .toList();
+        for (EvaluatedCell target : targets) {
             RiskEngine.Assessment assessment = target.assessment();
-            if (assessment.recommendedQuantity() <= 0
-                    || !recommendedLevels.contains(assessment.riskLevel())) {
-                continue;
-            }
             Cell cell = target.cell();
             List<TransferPlanner.Transfer> transfers = TransferPlanner.plan(
                     cell.warehouseId(),
@@ -303,11 +312,12 @@ public class OptimizationService {
                     assessment.recommendedQuantity(),
                     cell.leadTimeDays(),
                     freightRate,
-                    surplusElsewhere(bySku, cell),
+                    surplusElsewhere(bySku, cell, spare),
                     transferDeadline(assessment, dispatchDate));
             int transferred = 0;
             for (TransferPlanner.Transfer transfer : transfers) {
                 transferred += transfer.quantity();
+                spare.merge(new CellKey(cell.sku(), transfer.sourceWarehouseId()), -transfer.quantity(), Integer::sum);
                 result.add(new NewRecommendation(
                         UUID.randomUUID(),
                         runId,
@@ -461,17 +471,33 @@ public class OptimizationService {
         });
     }
 
-    /** Stock other warehouses hold for this product above their own reorder point. */
+    /**
+     * Units a warehouse can put on a truck today: what is on its shelf above its own reorder point. Stock still on
+     * order is not on the shelf, so it is never promised away; and because the source keeps its full reorder point,
+     * sending the truck does not make the source the next shortage.
+     */
+    private static int shelfSurplus(EvaluatedCell value) {
+        return Math.max(0, value.cell().onHand() - value.assessment().reorderPoint());
+    }
+
+    /** Shelf stock other warehouses can spare for this product. */
     private static List<TransferPlanner.WarehouseSurplus> surplusElsewhere(
             Map<String, List<EvaluatedCell>> bySku, Cell cell) {
+        return surplusElsewhere(bySku, cell, null);
+    }
+
+    /** As above, but limited to what {@code spare} says each source has left in this run. */
+    private static List<TransferPlanner.WarehouseSurplus> surplusElsewhere(
+            Map<String, List<EvaluatedCell>> bySku, Cell cell, Map<CellKey, Integer> spare) {
         return bySku.getOrDefault(cell.sku(), List.of()).stream()
                 .filter(other -> !other.cell().warehouseId().equals(cell.warehouseId()))
                 .map(other -> new TransferPlanner.WarehouseSurplus(
                         other.cell().warehouseId(),
                         other.cell().latitude(),
                         other.cell().longitude(),
-                        Math.max(0, other.cell().onHand() + other.cell().onOrder()
-                                - other.assessment().reorderPoint())))
+                        spare == null
+                                ? shelfSurplus(other)
+                                : spare.getOrDefault(new CellKey(other.cell().sku(), other.cell().warehouseId()), 0)))
                 .filter(other -> other.surplus() > 0)
                 .toList();
     }

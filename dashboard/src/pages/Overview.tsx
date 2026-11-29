@@ -98,14 +98,6 @@ export function Overview() {
       to: "/grafana/",
     },
     {
-      label: "Forecast",
-      value: s.model ? fmt.pct(s.model.weeklyWape) : "—",
-      note: s.model ? `weekly error vs ${fmt.pct(s.model.baselineWeeklyWape)} baseline` : "no model has passed the gate",
-      status: s.forecastServiceCircuit === "CLOSED" ? (s.model ? "Passed gate" : "No model") : "Service unavailable",
-      tone: s.forecastServiceCircuit !== "CLOSED" || !s.model ? "bad" : "ok",
-      to: "/risks",
-    },
-    {
       label: "Risk",
       value: fmt.int(s.optimization?.high),
       note: `high risk · ${fmt.int(s.optimization?.medium)} medium`,
