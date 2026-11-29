@@ -38,7 +38,7 @@ function FlowStrip({ steps }: { steps: Step[] }) {
     <nav className="panel flow" aria-label="Pipeline">
       <ol>
         {steps.map((step, index) => (
-          <li key={step.label}>
+          <li key={step.label} data-tone={step.tone}>
             {step.to.startsWith("/grafana") ? (
               <a href={step.to} className="flow-step" target="_blank" rel="noreferrer">
                 <StepBody step={step} index={index} />

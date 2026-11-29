@@ -1,0 +1,4 @@
+feed_date,inventory_id,sku,warehouse_id,on_hand,on_order,reorder_point,stockout_flag
+2026-12-01,I-2026-12-01-WH-08-SKU-0241,SKU-0241,WH-08,48,0,283,False
+2026-12-01,I-2026-12-01-WH-08-SKU-0125,SKU-0125,WH-08,34,0,148,False
+2026-12-01,I-2026-12-01-WH-08-SKU-0483,SKU-0483,WH-08,23,0,94,False

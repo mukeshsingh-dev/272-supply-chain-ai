@@ -130,7 +130,7 @@ export function Risks() {
         </label>
         <label className="field" style={{ flex: "1 1 220px" }}>
           <span>Search</span>
-          <input id="filter-search" className="input" type="search" placeholder="Product name or SKU" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <input id="filter-search" className="input" type="search" name="search" autoComplete="off" spellCheck={false} placeholder="Product name or SKU…" value={search} onChange={(e) => setSearch(e.target.value)} />
         </label>
       </div>
 

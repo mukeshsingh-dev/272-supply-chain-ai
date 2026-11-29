@@ -79,14 +79,14 @@ export function Approvals() {
         {intro}
       </PageHead>
       <div className="panel filters">
-        <div className="btn-row" role="tablist" aria-label="Approval views">
+        <div className="segmented" role="tablist" aria-label="Approval views">
           {VIEWS.map((v) => (
             <button
               key={v.id}
               type="button"
               role="tab"
               aria-selected={v.id === view.id}
-              className={`btn${v.id === view.id ? " primary" : ""}`}
+              className="btn"
               onClick={() => update({ view: v.id, page: null })}
             >
               {v.label}

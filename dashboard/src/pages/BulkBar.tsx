@@ -107,8 +107,11 @@ export function BulkBar({
             id="bulk-comment"
             className="input"
             type="text"
+            name="bulk-comment"
+            autoComplete="off"
+            aria-label="Comment for every selected item"
             maxLength={500}
-            placeholder="Comment for all, required to reject"
+            placeholder="Comment for all, required to reject…"
             value={comment}
             disabled={busy}
             onChange={(event) => setComment(event.target.value)}

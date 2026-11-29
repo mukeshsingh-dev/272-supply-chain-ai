@@ -190,7 +190,7 @@ export function RecommendationCard({
           {!truck && <div className="muted">{rec.productName}</div>}
         </div>
         <div style={{ display: "grid", justifyItems: "end", gap: 4 }}>
-          <span className="kpi-value" style={{ fontSize: 22 }}>{fmt.money(totalValue)}</span>
+          <span className="kpi-value rec-value">{fmt.money(totalValue)}</span>
           {partial && <span className="muted" style={{ fontSize: 13 }}>Ticked: {fmt.money(decisionValue)}</span>}
           <span className="btn-row" style={{ gap: 4 }}>
             <RiskChip level={riskLevel} />
@@ -317,9 +317,11 @@ export function RecommendationCard({
                   id={`comment-${rec.recommendationId}`}
                   className="input"
                   type="text"
+                  name="reject-comment"
+                  autoComplete="off"
                   maxLength={500}
                   autoFocus
-                  placeholder="For example: donor stock is reserved for a promotion"
+                  placeholder="For example: donor stock is reserved for a promotion…"
                   value={comment}
                   onChange={(event) => setComment(event.target.value)}
                   onKeyDown={(event) => {

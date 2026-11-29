@@ -13,9 +13,14 @@ function friendly(error: unknown) {
   return error instanceof ApiError ? error.friendly : "The request failed.";
 }
 
-function Operations() {
+/**
+ * The two jobs an admin starts by hand. Each shows its latest run from the job log, so after an upload
+ * it is clear whether the numbers on screen already include it.
+ */
+function Engine() {
   const toast = useToast();
   const client = useQueryClient();
+  const jobs = useQuery({ queryKey: ["jobs"], queryFn: ({ signal }) => api.jobs(signal), refetchInterval: 5000 });
   const optimize = useMutation({
     mutationFn: api.runOptimization,
     onSuccess: ({ data }) => {
@@ -32,38 +37,62 @@ function Operations() {
     },
     onError: (e) => toast.show(friendly(e), "error"),
   });
-  const evaluate = useMutation({
-    mutationFn: api.runEvaluation,
-    onSuccess: ({ data }) => {
-      toast.show(`Evaluation done: ${data.caught} of ${data.evaluated} disruptions flagged at least 7 days ahead.`);
-      void client.invalidateQueries({ queryKey: ["evaluation"] });
+  const actions = [
+    {
+      kind: "OPTIMIZATION",
+      title: "Optimization",
+      text: "Reassess every product at every warehouse and replace the waiting suggestions. Run it after an inventory upload.",
+      label: "Run optimization",
+      pending: optimize.isPending,
+      run: () => optimize.mutate(),
     },
-    onError: (e) => toast.show(friendly(e), "error"),
-  });
+    {
+      kind: "FORECAST",
+      title: "Forecast",
+      text: "Queue a new 28-day demand forecast with the active model.",
+      label: "Request forecast",
+      pending: forecast.isPending,
+      run: () => forecast.mutate(),
+    },
+  ];
   return (
-    <section className="panel">
+    <section className="panel engine" aria-labelledby="engine-title">
       <div className="panel-head">
-        <h2>Operations</h2>
+        <h2 id="engine-title">Planning engine</h2>
       </div>
-      <div className="grid two">
-        {[
-          { title: "Run optimization", text: "Reassess all products at all warehouses and replace waiting recommendations.", m: optimize },
-          { title: "Request a forecast", text: "Queue a new 28-day forecast with the active model.", m: forecast },
-          { title: "Check planted disruptions", text: "Replay the risk engine over each planted supply disruption. Takes about a minute.", m: evaluate },
-        ].map((op) => (
-          <div key={op.title} style={{ display: "grid", gap: 6, alignContent: "start" }}>
-            <h3>{op.title}</h3>
-            <p className="muted">{op.text}</p>
-            <div>
-              <button type="button" className="btn primary" disabled={op.m.isPending} onClick={() => op.m.mutate()}>
-                {op.m.isPending ? "Running…" : op.title}
-              </button>
+      {actions.map((a) => {
+        const last = jobs.data?.find((j) => j.kind === a.kind);
+        return (
+          <div key={a.kind} className="engine-action">
+            <div className="engine-action-head">
+              <h3>{a.title}</h3>
+              {last && <span className={`chip ${jobTone(last.status)}`}>{fmt.status(last.status)}</span>}
             </div>
+            <p className="muted">{a.text}</p>
+            <p className="engine-last">
+              {last ? (
+                <>
+                  Last run <span className="mono">{fmt.time(last.startedAt)}</span>
+                  {jobSummary(last.detail) !== "—" && <> · {jobSummary(last.detail)}</>}
+                </>
+              ) : jobs.isLoading ? (
+                "Checking the job log…"
+              ) : (
+                "Not run yet"
+              )}
+            </p>
+            <button type="button" className="btn primary" disabled={a.pending} onClick={a.run}>
+              {a.pending ? "Running…" : a.label}
+            </button>
           </div>
-        ))}
-      </div>
+        );
+      })}
     </section>
   );
+}
+
+function jobTone(status: string) {
+  return ["SUCCEEDED", "ACTIVE"].includes(status) ? "low" : ["FAILED", "REJECTED"].includes(status) ? "high" : "medium";
 }
 
 function SettingRow({ setting }: { setting: Setting }) {
@@ -190,7 +219,9 @@ function ModelRow({ model }: { model: ModelVersion }) {
             <input
               id={`reason-${model.model_version}`}
               className="input"
-              placeholder="Reason, e.g. roll back after bad week"
+              name="reason"
+              autoComplete="off"
+              placeholder="Reason, e.g. roll back after bad week…"
               aria-label="Reason for activation"
               value={reason}
               onChange={(e) => setReason(e.target.value)}
@@ -250,61 +281,6 @@ function Models() {
   );
 }
 
-function EvaluationPanel() {
-  const evaluation = useQuery({ queryKey: ["evaluation"], queryFn: ({ signal }) => api.evaluation(signal) });
-  const e = evaluation.data;
-  return (
-    <section className="panel">
-      <div className="panel-head">
-        <h2>Planted disruptions flagged in time</h2>
-        {e && (
-          <span className="chip accent">
-            {e.caught} of {e.evaluated} caught · {fmt.pct(e.cellShare, 0)} of affected items flagged 7+ days ahead
-          </span>
-        )}
-      </div>
-      {evaluation.isLoading && <Loading />}
-      {evaluation.error && <ErrorState error={evaluation.error} retry={() => void evaluation.refetch()} />}
-      {e && e.disruptions.length === 0 && <Empty title="Not evaluated yet">Run the check above.</Empty>}
-      {e && e.disruptions.length > 0 && (
-        <div className="table-wrap" style={{ maxHeight: 420 }}>
-          <table>
-            <thead>
-              <tr>
-                <th>Disruption</th>
-                <th>Starts</th>
-                <th className="num">Items hit</th>
-                <th className="num">Flagged 7+ days ahead</th>
-                <th className="num">Median warning</th>
-                <th>Result</th>
-              </tr>
-            </thead>
-            <tbody>
-              {e.disruptions.map((d) => (
-                <tr key={d.disruptionId}>
-                  <td>
-                    <div className="cell-title">
-                      <span className="mono">{d.disruptionId}</span> · {fmt.status(d.kind)}
-                    </div>
-                    <div className="cell-sub">{d.description}</div>
-                  </td>
-                  <td>{fmt.date(d.startDate)}</td>
-                  <td className="num">{fmt.int(d.impactedCells)}</td>
-                  <td className="num">
-                    {fmt.int(d.flaggedSevenDaysAhead)} ({fmt.pct(d.share, 0)})
-                  </td>
-                  <td className="num">{d.medianLeadDays == null ? "—" : `${d.medianLeadDays} d`}</td>
-                  <td>{d.caught ? <span className="chip low">Caught</span> : <span className="chip high">Missed</span>}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </section>
-  );
-}
-
 function Jobs() {
   const jobs = useQuery({ queryKey: ["jobs"], queryFn: ({ signal }) => api.jobs(signal), refetchInterval: 5000 });
   return (
@@ -330,7 +306,7 @@ function Jobs() {
             </thead>
             <tbody>
               {jobs.data.map((j) => {
-                const tone = ["SUCCEEDED", "ACTIVE"].includes(j.status) ? "low" : ["FAILED", "REJECTED"].includes(j.status) ? "high" : "medium";
+                const tone = jobTone(j.status);
                 return (
                   <tr key={`${j.kind}-${j.id}`}>
                     <td>
@@ -356,13 +332,14 @@ export function Admin() {
   return (
     <>
       <PageHead eyebrow="Admin only" title="Admin">
-        Planning settings, forecast models, feed uploads, job runs and the planted-disruption check. Admins manage the platform but never approve orders.
+        Load a day's feeds, rerun the planning engine, tune the settings and manage forecast models. Admins run the platform but never approve orders.
       </PageHead>
-      <Operations />
-      <FeedUpload />
+      <div className="admin-top">
+        <FeedUpload />
+        <Engine />
+      </div>
       <Settings />
       <Models />
-      <EvaluationPanel />
       <Jobs />
     </>
   );

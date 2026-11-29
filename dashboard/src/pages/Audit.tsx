@@ -81,7 +81,10 @@ export function Audit() {
             id="audit-actor"
             className="input"
             type="search"
-            placeholder="Username, e.g. max.manager"
+            name="actor"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="Username, e.g. max.manager…"
             value={actor}
             onChange={(e) => {
               setActor(e.target.value);

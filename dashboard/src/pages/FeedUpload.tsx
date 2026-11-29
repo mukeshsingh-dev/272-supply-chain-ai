@@ -23,9 +23,9 @@ function Preview({ file, preview, kind }: { file: File; preview: FeedPreview; ki
   return (
     <div style={{ display: "grid", gap: 8 }}>
       <div className="btn-row">
-        <span className="mono">{file.name}</span>
         <span className="muted">
-          {sizeLabel(file.size)} · {fmt.int(preview.rowCount)} rows
+          <span className="visually-hidden">{file.name}: </span>
+          {fmt.int(preview.rowCount)} rows
         </span>
         {preview.headerMatches ? (
           <span className="chip low">Columns match {article(kind)} {kind} feed</span>
@@ -38,7 +38,7 @@ function Preview({ file, preview, kind }: { file: File; preview: FeedPreview; ki
           Expected <span className="mono">{FEED_COLUMNS[kind].join(",")}</span>
         </p>
       )}
-      <div className="table-wrap" style={{ maxHeight: 280 }}>
+      <div className="table-wrap feed-preview" style={{ maxHeight: 280 }}>
         <table aria-label="First rows of the file">
           <thead>
             <tr>
@@ -236,24 +236,40 @@ export function FeedUpload() {
     <section className="panel">
       <div className="panel-head">
         <h2>Upload a feed</h2>
-        <span className="muted">One day of sales or inventory as CSV, up to 1 MiB. Checked row by row like the nightly ETL.</span>
+        <span className="muted">One day of sales or inventory, checked row by row like the nightly ETL</span>
       </div>
-      <div style={{ display: "grid", gap: 12 }}>
-        <div className="btn-row" style={{ alignItems: "end" }}>
-          <label className="field">
-            <span>Feed</span>
-            <select className="input" value={kind} onChange={(e) => { upload.reset(); setKind(e.target.value as FeedKind); }}>
-              <option value="sales">Sales</option>
-              <option value="inventory">Inventory</option>
-            </select>
-          </label>
+      <div className="feed-body">
+        <div className="feed-controls">
+          <div className="field">
+            <span id="feed-kind-label">Feed</span>
+            <div className="segmented" role="radiogroup" aria-labelledby="feed-kind-label">
+              {(["sales", "inventory"] as const).map((k) => (
+                <label key={k}>
+                  <input
+                    type="radio"
+                    name="feed-kind"
+                    value={k}
+                    checked={kind === k}
+                    onChange={() => { upload.reset(); setKind(k); }}
+                  />
+                  {k === "sales" ? "Sales" : "Inventory"}
+                </label>
+              ))}
+            </div>
+          </div>
           <label className="field">
             <span>Feed date</span>
             <input className="input" type="date" value={feedDate} onChange={(e) => { upload.reset(); setFeedDate(e.target.value); }} />
           </label>
         </div>
+        <p className="feed-columns">
+          <span>Columns</span>
+          {FEED_COLUMNS[kind].map((c) => (
+            <code key={c}>{c}</code>
+          ))}
+        </p>
         <label
-          className={`dropzone${dragging ? " active" : ""}`}
+          className={`dropzone roomy${dragging ? " active" : ""}${file ? " has-file" : ""}`}
           onDragOver={(e) => {
             e.preventDefault();
             setDragging(true);
@@ -263,12 +279,30 @@ export function FeedUpload() {
         >
           <input
             key={inputKey}
+            className="file-input"
             type="file"
             accept=".csv,text/csv"
             aria-label="CSV file"
             onChange={(e) => choose(e.target.files?.[0])}
           />
-          <span>{file ? "Choose another file" : "Drop a CSV file here or click to choose one"}</span>
+          <svg className="dropzone-icon" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
+            <path d="M14 3v5h5" />
+            <path d="M12 17v-6M9.5 13.5 12 11l2.5 2.5" />
+          </svg>
+          {file ? (
+            <>
+              <span className="dropzone-title mono">{file.name}</span>
+              <span className="dropzone-sub">{sizeLabel(file.size)} · drop another file or click to replace it</span>
+            </>
+          ) : (
+            <>
+              <span className="dropzone-title">
+                Drop a CSV here or <u>browse</u>
+              </span>
+              <span className="dropzone-sub">One day of {kind}, up to 1 MiB</span>
+            </>
+          )}
         </label>
         {tooBig && <p role="alert" style={{ color: "var(--high)" }}>{file.name} is {sizeLabel(file.size)}; the limit is 1 MiB.</p>}
         {file && preview && <Preview file={file} preview={preview} kind={kind} />}

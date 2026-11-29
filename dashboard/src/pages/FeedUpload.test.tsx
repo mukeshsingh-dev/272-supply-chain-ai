@@ -45,7 +45,7 @@ describe("feed upload", () => {
     const user = userEvent.setup();
     renderAs("ada.admin", <FeedUpload />, "/admin");
     await screen.findByDisplayValue("2026-12-01");
-    await user.selectOptions(screen.getByRole("combobox"), "inventory");
+    await user.click(screen.getByRole("radio", { name: "Inventory" }));
     const header = "feed_date,inventory_id,sku,warehouse_id,on_hand,on_order,reorder_point,stockout_flag";
     const rows = PRODUCTS.slice(0, 5).map((p, i) => `2026-12-01,I-${i},${p.sku},${WAREHOUSES[0].warehouseId},0,0,40,True`);
     await user.upload(screen.getByLabelText("CSV file"), new File([`${header}\n${rows.join("\n")}\n`], "inv.csv", { type: "text/csv" }));
@@ -60,7 +60,7 @@ describe("feed upload", () => {
     const user = userEvent.setup();
     renderAs("ada.admin", <FeedUpload />, "/admin");
     await screen.findByDisplayValue("2026-12-01");
-    await user.selectOptions(screen.getByRole("combobox"), "inventory");
+    await user.click(screen.getByRole("radio", { name: "Inventory" }));
     await user.upload(screen.getByLabelText("CSV file"), demoFile());
     expect(await screen.findByText("Columns do not match an inventory feed")).toBeInTheDocument();
 

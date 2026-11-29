@@ -10,9 +10,8 @@ A 7 to 8 minute walkthrough of the full flow: data in, forecast, risk, recommend
    - Local: `docker compose up -d --build`, then `docker compose ps`.
    - AWS, if the stack is paused: `aws login --region us-east-2`, then `infra/aws/scripts/resume.sh` (about 5 minutes). Sign-in works a few minutes after that, once Keycloak has set the demo passwords. A first deploy is in [infra/aws/README.md](../infra/aws/README.md).
 2. Make sure the data is loaded and a model is active. Overview should show about 9.7M rows loaded and an active model.
-3. Run one optimization as `pat.planner` so the inbox is fresh: about 23 trucks (46 transfers). Only the 35 most urgent products get a suggestion, because the `high_risk_limit` setting is 35 (Admin).
+3. Run one optimization as `pat.planner` **on demo morning** so the inbox is fresh: about 10 trucks (about 40 transfers), each landing on or before the day its products run out. Only the 35 most urgent products get a suggestion, because the `high_risk_limit` setting is 35 (Admin). It must be run that day: the optimizer plans each truck from the day it can leave (today, or the data's last day if later), and cards count arrivals from today, so a run from an earlier day shows trucks a day late.
    - After a data reload, check the Admin settings first: `safety_days` 0 and `high_risk_limit` 35. A fresh database starts at 7 and 0.
-   - After a data reload, also run the disruption evaluation once as `ada.admin` (Admin page, about 30 seconds), so the page has a result to show: 14 of the 40 planted disruptions caught.
 4. Open these tabs in one browser window:
    - `DEMO_URL` (dashboard, signed out)
    - `DEMO_URL/grafana/` (signed in as `admin`)
@@ -32,7 +31,7 @@ A 7 to 8 minute walkthrough of the full flow: data in, forecast, risk, recommend
 | `vic.viewer` | Viewer | Read only |
 | `pat.planner` | Planner | Run optimization, approve up to $10,000 |
 | `max.manager` | Supply manager | Final approval above $10,000, audit log |
-| `ada.admin` | Admin | Models, settings, evaluation; cannot approve |
+| `ada.admin` | Admin | Feed uploads, models, settings; cannot approve |
 
 ## The walkthrough
 
@@ -47,12 +46,15 @@ A 7 to 8 minute walkthrough of the full flow: data in, forecast, risk, recommend
 - **Say:** the generator plants 87,602 known defects in three years of feeds. The ETL quarantined all 87,602 with the expected reason and missed none, checked by `eval.v_quality_gate_check`.
 - **Say:** loads are idempotent. Re-running a day doesn't duplicate rows, and bad files go to quarantine instead of stopping the pipeline.
 
-**Live quality gate (1 min, optional), as `ada.admin` on Admin → Upload a feed.** Check that the feed date says **2026-12-01** (it suggests the day after the newest feed). Upload both files without leaving the page, so the date stays put. With any other date every row fails "Date differs from the feed date" and the file is rejected; set the date and upload again.
+**Live quality gate (1 min, optional), as `ada.admin` on Admin → Upload a feed.** Check that the feed date says **2026-12-01** for every upload: the page suggests the day after the newest feed, so after the first inventory upload it suggests Dec 2. With any other date every row fails "Date differs from the feed date" and the file is rejected; set the date and upload again.
 
 1. Pick **Sales** and drop [`docs/demo/sales-2026-12-01-3-bad-rows.csv`](demo/sales-2026-12-01-3-bad-rows.csv). The preview shows the first 10 rows and that the columns match.
 2. Click **Upload and check**. The result reads "3 of 60 rows quarantined, 57 loaded", with one row each for a missing product, a sale ID used twice and a date that isn't the feed date.
 3. **Say:** these are the same checks, quarantine tables and 5% rule as the nightly ETL. If more than 3 of these 60 rows were bad, the whole file would be rejected. The upload is recorded in the audit log, with counts but not row contents.
-4. **For an effect on risk:** before uploading, filter Risks to WH-01 and Risk to High: 2 products (SKU-0110 Honey Granola Bites and SKU-0289 Sparkling Water Lime). In Approvals, filter to WH-01: SKU-0110 has two trucks, 121 units from WH-04 and 71 from WH-03 (47 on the local stack, whose model differs slightly); SKU-0289 has no suggestion because open purchase orders arriving from Dec 16 already cover it. Then pick **Inventory** and drop [`docs/demo/inventory-2026-12-01-wh01-restock-2-bad-rows.csv`](demo/inventory-2026-12-01-wh01-restock-2-bad-rows.csv): 44 rows load and 2 are quarantined (negative stock, unknown warehouse). **Say:** a delivery reached WH-01; the feed shows those two restocked, everything else unchanged. Click **Run optimization** on Overview. WH-01 now has **0 High**, both products are Low, and both WH-01 trucks are gone from Approvals (23 trucks become 21). The total stays at 35 High, because the cap gives the free slots to the next most urgent products elsewhere (WH-03 and WH-05). The run's "today" is now Dec 1, so the other warehouses' cards, whose feeds stop at Nov 30, say "already out, truck refills …". Checked on the local stack on Nov 28; if the data changes before the demo, rerun this check.
+4. **Risk goes up: a low stock count at Phoenix.** Before uploading, open Risks and search SKU-0241, SKU-0125 and SKU-0483 at WH-08: all three are **Low**. Pick **Inventory**, set the date to **2026-12-01**, and drop [`docs/demo/inventory-2026-12-01-wh08-stock-drop.csv`](demo/inventory-2026-12-01-wh08-stock-drop.csv): 3 rows load. **Say:** the Phoenix count came in far lower than expected for three fast sellers (Sparkling Water Lime, Laundry Pods, Greek Yogurt), about a day and a half of sales left. Click **Run optimization** on Overview. All three are now **High**, each projected to run out Dec 3, and Approvals (filter to WH-08) shows a truck from WH-01 Los Angeles, 2 days away, arriving **Dec 3**, on time: about 306, 217 and 189 units. The total stays at 35 High: the cap makes room by dropping the least urgent ones.
+5. **Risk goes down: Los Angeles gets its delivery.** Filter Risks to WH-01 and Risk to High: about a dozen products, with trucks from Phoenix in Approvals. Back on Admin, pick **Inventory**, set the date to **2026-12-01** again (the page now suggests Dec 2), and drop [`docs/demo/inventory-2026-12-01-wh01-restock-2-bad-rows.csv`](demo/inventory-2026-12-01-wh01-restock-2-bad-rows.csv): 65 rows load and 2 are quarantined (negative stock, unknown warehouse WH-99). **Say:** a delivery restocked the 65 Los Angeles products that were due to run out this week. Click **Run optimization**. WH-01 now has **0 High** (13 → 0 on the local stack), its Medium count falls by about 40, and its trucks are gone from Approvals. The total stays at 35 High: the free slots go to the next most urgent products a truck can still save, many of them at Phoenix, which Los Angeles can now supply. The three Phoenix products from step 4 stay High.
+
+Both inventory files were checked on the local stack on Nov 28, with the optimizer planning from Dec 1 as it will on demo day: every truck in both runs lands on or before the stockout. They were built from the AWS stack's own Nov 30 numbers. If the data changes before the demo, rebuild and recheck them.
 
 The rows stay loaded, so **don't rehearse the upload on AWS**: each upload, even a rejected one, uses up that date. Rehearse on the local stack. A second upload of the same file shows its rows as "Already loaded" and adds nothing. If Dec 1 gets used up before the demo, regenerate both files for the next day. After the inventory upload, the risk counts in step 4 below are slightly higher than the numbers quoted there.
 
@@ -67,13 +69,13 @@ The rows stay loaded, so **don't rehearse the upload on AWS**: each upload, even
 - **Show:** Risks filtered to one warehouse. The bar in each row is days of stock left; the dark tick is the supplier lead time, so a red bar runs out before a reorder could arrive. Click a column header to sort.
 - **Show:** open one high-risk item. "When does it run out?" projects stock day by day from the forecast, with and without the suggested truck or reorder, and the suggestion itself can be approved right there.
 - **Show:** Supply map with pending transfers between warehouses.
-- **Say:** the optimizer checked 3,960 product–warehouse cells. 1,254 run out before the supplier could deliver (the data ends just after Black Friday, going into December); the 35 most urgent stay **High** and each gets a suggestion, and the rest show as **Medium** without one, so planners get a short list (the `high_risk_limit` setting). It suggests a transfer when another warehouse has spare stock and can deliver faster than the supplier, otherwise a reorder. In this run every product that still needs stock could be covered by a transfer: 46 transfers on 23 trucks, no reorders.
-- **Expect the question about the red chips.** All 35 products are projected to run out on Dec 1, the day after the data ends. A delivery is counted from the day it is approved: on Dec 1, a 3-day truck arrives Dec 4, so the card says "runs out Dec 1, 3 days before the truck" and shows **Arrives after stockout**. After the live upload the run's "today" is Dec 1, so the same products say "already out, truck refills …" with an **Already out** chip. Either way the transfer is the fastest way back in stock: a transfer is only suggested when it beats the supplier.
+- **Say:** the optimizer checked 3,960 product–warehouse cells. 1,254 run out before the supplier could deliver (the data ends just after Black Friday, going into December); the 35 most urgent ones that a truck can still save stay **High** and each gets a suggestion, and the rest show as **Medium** without one, so planners get a short list (the `high_risk_limit` setting). It suggests a transfer only from a warehouse whose truck lands on or before the stockout, otherwise a reorder. In this run every High product is covered by an on-time truck: about 40 transfers on about 10 trucks, no reorders.
+- **Expect the question: what about products that run out tomorrow?** About 570 products are projected to run out Dec 1 or 2, sooner than any truck can arrive (the fastest route, Phoenix to Los Angeles, takes 2 days). A transfer would land after the shelf is empty, so the optimizer doesn't suggest one; they stay **Medium** on the Risks page, for an expedited supplier order. A suggestion is only made when it prevents the stockout.
 
 ### 5. Approval workflow (2 min) — Approvals
 
 1. As `pat.planner`, approve an order **under $10,000**. The toast says a draft order was created (`DPO-…` or `DTO-…`). Transfers on the same route share a truck (`TRK-…`); untick a product to approve only part of a truck, and the rest waits on a new truck. Rejecting asks for a reason, which goes to the audit log.
-   - A red **Arrives after stockout** chip means the delivery lands after the product runs out. Be ready to say why it is still suggested: it is the fastest option, so it shortens the gap.
+   - No card should show the red **Arrives after stockout** chip. If one does, the optimization was run on an earlier day; run it again.
    - The arrival on a card is "if approved today": the truck or supplier days are counted from the day you click Approve, and the draft order keeps that date.
 2. Still as the planner, open an order **over $10,000**. The button says **Endorse for manager**, not Approve. Endorse it.
 3. In the private window, sign in as `max.manager`, open **Needs manager**, and approve it.
@@ -112,8 +114,6 @@ The rows stay loaded, so **don't rehearse the upload on AWS**: each upload, even
 | Approvals inbox is empty | Run an optimization as `pat.planner` (Overview, or `POST /api/v1/optimization-runs`). |
 | AWS stack is down | Switch to the local stack at `https://localhost`. It runs the same code with the same data. |
 | A page shows an error | Refresh once, then show the same step in Swagger. |
-
-**Don't run the disruption evaluation live.** It takes about 80 seconds and, on AWS, runs past CloudFront's 60-second limit. Show its last result on the Admin page instead.
 
 ## Likely questions
 
