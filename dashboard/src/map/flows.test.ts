@@ -4,11 +4,12 @@ import { aggregateFlows, inTransit } from "./flows";
 
 const wh = (id: string): Warehouse => ({
   warehouseId: id, name: id, city: "", state: "", latitude: 40, longitude: -100,
+  locationType: id.startsWith("HUB") ? "HUB" : "STORE", region: "WEST", hubId: id.startsWith("HUB") ? null : "HUB-W",
   high: 0, medium: 0, low: 0, overstocked: 0, pendingInbound: 0, pendingOutbound: 0,
 });
 
 const transfer = (id: string, arrival: string, quantity = 10) =>
-  ({ recommendationId: id, sourceWarehouseId: "WH-08", warehouseId: "WH-01", quantity, totalValue: quantity * 5, expectedArrival: arrival }) as Recommendation;
+  ({ recommendationId: id, sourceWarehouseId: "HUB-W", warehouseId: "ST-16", quantity, totalValue: quantity * 5, expectedArrival: arrival }) as Recommendation;
 
 describe("approved transfers on the map", () => {
   it("keeps only approved transfers that land after the newest data date", () => {
@@ -17,7 +18,7 @@ describe("approved transfers on the map", () => {
   });
 
   it("keeps pending and approved arrows on the same route apart", () => {
-    const warehouses = [wh("WH-01"), wh("WH-08")];
+    const warehouses = [wh("ST-16"), wh("HUB-W")];
     const flows = [
       ...aggregateFlows([transfer("a", "2026-01-06", 10), transfer("b", "2026-01-06", 5)], warehouses, "pending"),
       ...aggregateFlows([transfer("c", "2026-01-06", 7)], warehouses, "approved"),

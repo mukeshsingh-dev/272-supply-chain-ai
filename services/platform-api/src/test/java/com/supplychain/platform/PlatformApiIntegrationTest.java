@@ -369,12 +369,17 @@ class PlatformApiIntegrationTest {
         String hub = "WH-HUB-" + suffix;
         String east = "WH-EAST-" + suffix;
         String west = "WH-WEST-" + suffix;
-        for (String id : new String[] {hub, east, west}) {
+        jdbc.update("""
+                INSERT INTO core.dim_warehouse
+                    (warehouse_id, warehouse_name, city, latitude, longitude, climate_scale, location_type, region)
+                VALUES (?, 'Test Hub', 'Test City', 40, -74, 1, 'HUB', 'EAST')
+                """, hub);
+        for (String id : new String[] {east, west}) {
             jdbc.update("""
                     INSERT INTO core.dim_warehouse
-                        (warehouse_id, warehouse_name, city, latitude, longitude, climate_scale)
-                    VALUES (?, 'Test Warehouse', 'Test City', 40, -74, 1)
-                    """, id);
+                        (warehouse_id, warehouse_name, city, latitude, longitude, climate_scale, location_type, region, hub_id)
+                    VALUES (?, 'Test Store', 'Test City', 40, -74, 1, 'STORE', 'EAST', ?)
+                    """, id, hub);
         }
         UUID runId = UUID.randomUUID();
         jdbc.update("""
@@ -396,6 +401,11 @@ class PlatformApiIntegrationTest {
         org.junit.jupiter.api.Assertions.assertEquals(1, rows.size());
         org.junit.jupiter.api.Assertions.assertEquals(2, ((Number) rows.get(0).get("pendingInbound")).intValue());
         org.junit.jupiter.api.Assertions.assertEquals(1, ((Number) rows.get(0).get("pendingOutbound")).intValue());
+        org.junit.jupiter.api.Assertions.assertEquals("HUB", rows.get(0).get("locationType"));
+        var store = com.jayway.jsonpath.JsonPath.<java.util.List<Map<String, Object>>>read(
+                body, "$[?(@.warehouseId == '" + east + "')]");
+        org.junit.jupiter.api.Assertions.assertEquals("STORE", store.get(0).get("locationType"));
+        org.junit.jupiter.api.Assertions.assertEquals(hub, store.get(0).get("hubId"));
     }
 
     @Test

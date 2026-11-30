@@ -114,7 +114,7 @@ export function Risks() {
           </select>
         </label>
         <label className="field">
-          <span>Warehouse</span>
+          <span>Location</span>
           <WarehouseSelect id="filter-warehouse" value={warehouseId} onChange={(id) => update({ warehouseId: id, page: null })} />
         </label>
         <label className="field">
@@ -144,7 +144,7 @@ export function Risks() {
               <thead>
                 <tr>
                   <SortHeader label="Product" sort="product" active={sort} onSort={onSort} />
-                  <SortHeader label="Warehouse" sort="warehouse" active={sort} onSort={onSort} />
+                  <SortHeader label="Location" sort="warehouse" active={sort} onSort={onSort} />
                   <SortHeader label="Risk" sort="urgency" active={sort} onSort={onSort} />
                   <SortHeader label="On hand" sort="onHand" active={sort} onSort={onSort} numeric />
                   <SortHeader label="Daily demand" sort="demand" active={sort} onSort={onSort} numeric />

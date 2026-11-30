@@ -35,6 +35,17 @@ const RISK_ORDER = { HIGH: 0, MEDIUM: 1, LOW: 2 } as const;
 
 const products = (n: number) => `${n} product${n === 1 ? "" : "s"}`;
 
+/** "Restock from hub" for a hub truck to a store, "Hub to hub" for a truck between hubs. */
+function useTruckKind(sourceId: string | null, destinationId: string) {
+  const locations = useQuery({ queryKey: ["warehouses"], queryFn: ({ signal }) => api.warehouses(signal) });
+  const byId = new Map((locations.data ?? []).map((w) => [w.warehouseId, w]));
+  const source = sourceId ? byId.get(sourceId) : undefined;
+  const destination = byId.get(destinationId);
+  const kind = !destination || !source ? "Transfer" : destination.locationType === "STORE" ? (destination.hubId === source.warehouseId ? "Restock from hub" : "Restock from another hub") : "Hub to hub";
+  const route = source && destination ? `${source.city} → ${destination.city}` : null;
+  return { kind, route, destination };
+}
+
 const day = (value: string) => Date.parse(value.slice(0, 10));
 
 /**
@@ -88,6 +99,7 @@ export function RecommendationCard({
   const planner = session.has("PLANNER");
   const me = session.me?.username;
   const truck = rec.kind === "TRANSFER";
+  const truckKind = useTruckKind(rec.sourceWarehouseId, rec.warehouseId);
   const multi = all.length > 1;
   const freight = all.reduce((sum, line) => sum + (line.freightCost ?? 0), 0);
   const totalValue = all.reduce((sum, line) => sum + line.totalValue, 0);
@@ -164,7 +176,9 @@ export function RecommendationCard({
   const part = partial ? ` ${selected.length} of ${all.length}` : "";
   const approveLabel = !manager && aboveLimit ? `Endorse${part} for manager` : changed ? `Approve ${fmt.int(override)}` : `Approve${part}`;
   const units = all.reduce((sum, line) => sum + line.quantity, 0);
-  const title = truck ? `Truck ${truckId(rec)} · ${rec.sourceWarehouseId} → ${rec.warehouseId}` : `Reorder ${fmt.int(rec.quantity)} for ${rec.warehouseId}`;
+  const ids = `${rec.sourceWarehouseId} → ${rec.warehouseId}`;
+  const title = truck ? `Truck ${truckId(rec)} · ${ids}` : `Reorder ${fmt.int(rec.quantity)} for ${rec.warehouseId}`;
+  const where = truck ? truckKind.route : truckKind.destination ? `${truckKind.destination.city} hub, from supplier ${rec.supplierId ?? ""}`.trim() : null;
 
   return (
     <article className={`rec ${riskLevel.toLowerCase()}`} aria-label={truck ? `${title}, ${products(all.length)}` : `${title}, ${rec.productName}`}>
@@ -181,12 +195,13 @@ export function RecommendationCard({
         <div style={{ minWidth: 0, flex: "1 1 0" }}>
           <div className="eyebrow">
             {truck ? (
-              <>Transfer · {products(all.length)} · {fmt.int(units)} units</>
+              <>{truckKind.kind} · {products(all.length)} · {fmt.int(units)} units</>
             ) : (
               <>Reorder · <span className="mono">{rec.sku}</span></>
             )}
           </div>
           <h3>{title}</h3>
+          {where && <div className="muted">{where}</div>}
           {!truck && <div className="muted">{rec.productName}</div>}
         </div>
         <div style={{ display: "grid", justifyItems: "end", gap: 4 }}>

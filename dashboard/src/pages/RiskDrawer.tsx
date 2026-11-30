@@ -178,11 +178,11 @@ export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehou
             </section>
 
             <section className="panel">
-              <h3 style={{ marginBottom: 10 }}>Same product at other warehouses</h3>
+              <h3 style={{ marginBottom: 10 }}>Same product at the hubs and other stores</h3>
               <div className="table-wrap">
                 <table>
                   <thead>
-                    <tr><th>Warehouse</th><th>Risk</th><th className="num">On hand</th><th className="num">Cover</th></tr>
+                    <tr><th>Location</th><th>Risk</th><th className="num">On hand</th><th className="num">Cover</th></tr>
                   </thead>
                   <tbody>
                     {d.otherWarehouses.map((w) => (

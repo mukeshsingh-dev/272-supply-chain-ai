@@ -22,6 +22,9 @@ export interface Route {
   toId: string;
   from: Point;
   to: Point;
+  /** Room to leave at each end: a hub's ring is wider than a store's dot. */
+  startGap?: number;
+  endGap?: number;
 }
 
 export interface PlacedRoute {
@@ -79,8 +82,8 @@ export function layoutRoutes(routes: Route[], obstacles: Obstacle[]): Map<string
     let best: { score: number; placed: PlacedRoute; points: Point[] } | null = null;
     for (const bend of BENDS) {
       const control = controlFor(route, bend);
-      const start = toward(route.from, control, START_GAP);
-      const end = toward(route.to, control, END_GAP);
+      const start = toward(route.from, control, route.startGap ?? START_GAP);
+      const end = toward(route.to, control, route.endGap ?? END_GAP);
       const points = sample(start, control, end);
       let hits = 0;
       for (const p of points) {
@@ -118,10 +121,26 @@ export function layoutRoutes(routes: Route[], obstacles: Obstacle[]): Map<string
   return placed;
 }
 
-/** Each warehouse blocks its ring and the id label under it. */
-export function warehouseObstacles(warehouses: { warehouseId: string; x: number; y: number }[]): Obstacle[] {
-  return warehouses.flatMap((w) => [
-    { owner: w.warehouseId, x: w.x, y: w.y, r: 34 },
-    { owner: w.warehouseId, x: w.x, y: w.y + 46, r: 16 },
-  ]);
+/** Each hub blocks its ring and the label under it; a store blocks only its small dot. */
+export function warehouseObstacles(warehouses: { warehouseId: string; x: number; y: number; store?: boolean }[]): Obstacle[] {
+  return warehouses.flatMap((w) =>
+    w.store
+      ? [{ owner: w.warehouseId, x: w.x, y: w.y, r: 12 }]
+      : [
+          { owner: w.warehouseId, x: w.x, y: w.y, r: 24 },
+          { owner: w.warehouseId, x: w.x, y: w.y - 34, r: 16 },
+        ],
+  );
+}
+
+export type LabelSide = "left" | "right" | "above" | "below";
+
+/** A store's name goes on the side away from its hub, so it stays clear of the hub's trucks. A few are pinned to avoid a neighbor. */
+const PINNED: Record<string, LabelSide> = { Portland: "left", Austin: "left", Washington: "below" };
+
+export function storeLabelSide(city: string, dx: number, dy: number): LabelSide {
+  if (PINNED[city]) return PINNED[city];
+  const length = Math.hypot(dx, dy) || 1;
+  if (Math.abs(dx / length) > 0.6) return dx > 0 ? "right" : "left";
+  return dy < 0 ? "above" : "below";
 }

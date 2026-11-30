@@ -186,6 +186,7 @@ def _load_with_copy(db, kind: str, rows: list[dict], run_id: str) -> int:
             "event_type",
             "event_time",
             "supplier_id",
+            "source_warehouse_id",
             "warehouse_id",
             "sku",
             "quantity",
@@ -198,7 +199,8 @@ def _load_with_copy(db, kind: str, rows: list[dict], run_id: str) -> int:
                 r["po_id"],
                 r["event_type"],
                 r["event_time"],
-                r["supplier_id"],
+                r["supplier_id"] or None,
+                r.get("source_warehouse_id") or None,
                 r["warehouse_id"],
                 r["sku"],
                 int(r["quantity"]),
@@ -208,7 +210,7 @@ def _load_with_copy(db, kind: str, rows: list[dict], run_id: str) -> int:
             for r in rows
         ]
         target, temp = "core.fact_po_event", "tmp_po_event"
-        types = "event_id text, po_id text, event_type text, event_time timestamptz, supplier_id text, warehouse_id text, sku text, quantity int, eta date, etl_run_id uuid"
+        types = "event_id text, po_id text, event_type text, event_time timestamptz, supplier_id text, source_warehouse_id text, warehouse_id text, sku text, quantity int, eta date, etl_run_id uuid"
     else:
         columns = ["receipt_id", "po_id", "receipt_date", "quantity", "warehouse_id", "etl_run_id"]
         values = [
@@ -246,7 +248,17 @@ def _db_catalog(db, root: Path) -> None:
         (
             "warehouses.csv",
             "core.dim_warehouse",
-            ["warehouse_id", "warehouse_name", "city", "latitude", "longitude", "climate_scale"],
+            [
+                "warehouse_id",
+                "warehouse_name",
+                "city",
+                "latitude",
+                "longitude",
+                "climate_scale",
+                "location_type",
+                "region",
+                "hub_id",
+            ],
         ),
         (
             "products.csv",
@@ -268,7 +280,7 @@ def _db_catalog(db, root: Path) -> None:
         with db.cursor() as cursor:
             cursor.executemany(
                 f"INSERT INTO {table} ({','.join(columns)}) VALUES ({placeholders}) ON CONFLICT DO NOTHING",
-                [tuple(row[column] for column in columns) for row in rows],
+                [tuple(row[column] or None for column in columns) for row in rows],
             )
 
 

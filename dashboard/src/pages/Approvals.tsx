@@ -102,7 +102,7 @@ export function Approvals() {
           </select>
         </label>
         <label className="field">
-          <span>Warehouse</span>
+          <span>Location</span>
           <WarehouseSelect id="filter-approval-warehouse" value={warehouseId} onChange={(id) => update({ warehouseId: id, page: null })} />
         </label>
         <label className="field">

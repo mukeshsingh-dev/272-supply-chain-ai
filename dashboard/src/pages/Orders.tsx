@@ -17,6 +17,8 @@ export function Orders() {
   const [params, setParams] = useSearchParams();
   const kind = params.get("kind") ?? "";
   const page = Number(params.get("page") ?? 0);
+  const locations = useQuery({ queryKey: ["warehouses"], queryFn: ({ signal }) => api.warehouses(signal) });
+  const city = (id: string | null | undefined) => (locations.data ?? []).find((w) => w.warehouseId === id)?.city ?? id ?? "";
   const orders = useQuery({
     queryKey: ["orders", kind, page],
     queryFn: ({ signal }) => api.orders({ kind, page, size: SIZE }, signal),
@@ -80,8 +82,13 @@ export function Orders() {
                       <div className="cell-title">{o.productName}</div>
                       <div className="cell-sub mono">{o.sku}</div>
                     </td>
-                    <td className="mono">
-                      {o.kind === "TRANSFER" ? `${o.sourceWarehouseId} → ${o.warehouseId}` : `${o.supplierId} → ${o.warehouseId}`}
+                    <td>
+                      <div className="cell-title mono">
+                        {o.kind === "TRANSFER" ? `${o.sourceWarehouseId} → ${o.warehouseId}` : `${o.supplierId} → ${o.warehouseId}`}
+                      </div>
+                      <div className="cell-sub">
+                        {o.kind === "TRANSFER" ? `${city(o.sourceWarehouseId)} → ${city(o.warehouseId)}` : `Supplier → ${city(o.warehouseId)}`}
+                      </div>
                     </td>
                     <td className="num">{fmt.int(o.quantity)}</td>
                     <td className="num">{fmt.money(o.totalValue)}</td>

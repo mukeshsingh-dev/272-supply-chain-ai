@@ -154,7 +154,7 @@ export function Overview() {
               <thead>
                 <tr>
                   <th>Product</th>
-                  <th>Warehouse</th>
+                  <th>Location</th>
                   <th>Risk</th>
                   <th className="num">On hand</th>
                   <th>Stockout</th>

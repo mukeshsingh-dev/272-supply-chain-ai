@@ -1,6 +1,6 @@
 # AI-Powered Supply Chain Optimization
 
-CMPE 272, Fall 2026. Enterprise system that takes in daily ERP feeds, forecasts demand per product and warehouse, flags stockout and overstock risk, and routes reorder and transfer recommendations through role-based approval into purchase orders.
+CMPE 272, Fall 2026. Enterprise system that takes in daily ERP feeds, forecasts demand per product and store, flags stockout and overstock risk, and routes supplier reorders and hub-to-store truck recommendations through role-based approval into purchase orders. The network is two-tier: suppliers deliver to six regional hubs, and each hub restocks the five stores in its region ([ADR 0008](docs/adr/0008-hubs-and-stores.md)).
 
 ## Dashboard (dashboard/)
 
@@ -26,7 +26,7 @@ The schema is available to Forecasting and the Platform API as soon as `flyway` 
 
 Run `make test` for deterministic generator, defect-rate, feed-header, validation-line, checksum, quarantine, and rerun tests. Set `TEST_DATABASE_URL` and run `pytest -m integration` after `make up` to verify that every planted defect matches `eval.v_quality_gate_check` in PostgreSQL.
 ## Forecasting, CI and Monitoring
-Owned by Teammate B (P3). One global XGBoost model with a Tweedie objective forecasts 28 days of daily demand for all 4,000 product and warehouse series, one week at a time. Every model is backtested on the last 184 days against a seasonal-naive baseline (the same weekday 364 days earlier). It must pass a quality gate before it can become ACTIVE: weekly WAPE below 25% and below the baseline. Results are in [ADR 0005](docs/adr/0005-demand-forecasting.md): weekly WAPE 15.0% against 22.5% for the baseline, better in every category and warehouse; daily WAPE 33.3% against 47.6%. The C4 context and container diagrams are in [docs/architecture](docs/architecture/README.md).
+Owned by Teammate B (P3). One global XGBoost model with a Tweedie objective forecasts 28 days of daily demand for all 6,000 product and store series (200 products at 30 stores; a hub's forecast is the sum of its stores'), one week at a time. Every model is backtested on the last 184 days against a seasonal-naive baseline (the same weekday 364 days earlier). It must pass a quality gate before it can become ACTIVE: weekly WAPE below 25% and below the baseline. On the hubs-and-stores data the active model has weekly WAPE 14.6% against 19.4% for the baseline, and daily WAPE 33.3% against 45.2%; the method is in [ADR 0005](docs/adr/0005-demand-forecasting.md). The C4 context and container diagrams are in [docs/architecture](docs/architecture/README.md).
 
 ### Setup
 Prerequisites: Docker Desktop, Python 3.12, and on macOS `brew install libomp` (XGBoost needs OpenMP). Then:

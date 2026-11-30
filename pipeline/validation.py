@@ -34,6 +34,7 @@ SPECS = {
             "event_type",
             "event_time",
             "supplier_id",
+            "source_warehouse_id",
             "warehouse_id",
             "sku",
             "quantity",
@@ -48,15 +49,23 @@ SPECS = {
 }
 
 
+# Columns that may be blank. An order comes either from a supplier (to a hub) or from a hub (to a
+# store), so exactly one of supplier_id and source_warehouse_id is set.
+OPTIONAL = {"po_events": {"supplier_id", "source_warehouse_id"}}
+
+
 def feed_type(file_key: str) -> str:
     return next((x for x in SPECS if f"/{x}/" in file_key), "")
 
 
 def validate(row: dict, kind: str, known: dict[str, set[str]] | None = None) -> str | None:
     fields, types = SPECS[kind]
+    optional = OPTIONAL.get(kind, set())
     for field in fields:
-        if field not in row or row[field] == "":
+        if field not in row or (row[field] == "" and field not in optional):
             return f"MISSING_FIELD:{field}"
+    if kind == "po_events" and bool(row["supplier_id"]) == bool(row["source_warehouse_id"]):
+        return "MISSING_FIELD:supplier_id"
     for field, typ in types.items():
         try:
             typ(row[field])
@@ -78,8 +87,9 @@ def validate(row: dict, kind: str, known: dict[str, set[str]] | None = None) -> 
     if known:
         if row.get("sku") and row["sku"] not in known.get("sku", set()):
             return "UNKNOWN_SKU"
-        if row.get("warehouse_id") and row["warehouse_id"] not in known.get("warehouse_id", set()):
-            return "UNKNOWN_WAREHOUSE"
+        for field in ("warehouse_id", "source_warehouse_id"):
+            if row.get(field) and row[field] not in known.get("warehouse_id", set()):
+                return "UNKNOWN_WAREHOUSE"
         if row.get("supplier_id") and row["supplier_id"] not in known.get("supplier_id", set()):
             return "UNKNOWN_SUPPLIER"
     return None

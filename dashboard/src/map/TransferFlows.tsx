@@ -13,7 +13,7 @@ export function TransferFlows({
   onSelect,
 }: {
   flows: Flow[];
-  /** Every warehouse on the map, so arrows can steer around rings they don't connect. */
+  /** Every hub and store on the map, so arrows can steer around markers they don't connect. */
   warehouses: Warehouse[];
   active: string | null;
   selected: string | null;
@@ -24,13 +24,23 @@ export function TransferFlows({
   const paths = useMemo(() => {
     const positioned = warehouses.flatMap((w) => {
       const point = project(w.longitude, w.latitude);
-      return point ? [{ warehouseId: w.warehouseId, x: point[0], y: point[1] }] : [];
+      return point ? [{ warehouseId: w.warehouseId, x: point[0], y: point[1], store: w.locationType === "STORE" }] : [];
     });
     const at = new Map(positioned.map((w) => [w.warehouseId, w]));
     const routes: Route[] = flows.flatMap((flow) => {
       const from = at.get(flow.source.warehouseId);
       const to = at.get(flow.destination.warehouseId);
-      return from && to ? [{ key: flow.key, fromId: flow.source.warehouseId, toId: flow.destination.warehouseId, from, to }] : [];
+      return from && to
+        ? [{
+            key: flow.key,
+            fromId: flow.source.warehouseId,
+            toId: flow.destination.warehouseId,
+            from,
+            to,
+            startGap: from.store ? 12 : 22,
+            endGap: to.store ? 14 : 26,
+          }]
+        : [];
     });
     return layoutRoutes(routes, warehouseObstacles(positioned));
   }, [flows, warehouses]);
@@ -49,7 +59,7 @@ export function TransferFlows({
         // Every arrow is the same thin line, so routes don't hide each other; units are in the panel and the table.
         const width = focus === flow.key ? 4 : 2;
         const dimmed = focus != null && focus !== flow.key;
-        const label = `${flow.status === "approved" ? "Approved, on the way" : "Waiting for approval"}: ${flow.source.warehouseId} to ${flow.destination.warehouseId}, ${flow.quantity} units. Show trucks`;
+        const label = `${flow.status === "approved" ? "Approved, on the way" : "Waiting for approval"}: ${flow.source.warehouseId} (${flow.source.city}) to ${flow.destination.warehouseId} (${flow.destination.city}), ${flow.quantity} units. Show trucks`;
         return (
           <g key={flow.key} style={{ opacity: dimmed ? 0.2 : 1 }}>
             <path d={d} className={`map-flow ${flow.status}`} strokeWidth={width} markerEnd={`url(#flow-arrow-${flow.status})`} />

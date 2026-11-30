@@ -29,7 +29,7 @@ def test_catalog_and_feed_contract(tmp_path: Path):
     assert result["files"] == 12
     assert result["disruptions"] == 40
     with (tmp_path / "catalog/products.csv").open() as handle:
-        assert len(list(csv.DictReader(handle))) == 500
+        assert len(list(csv.DictReader(handle))) == 200
     with (tmp_path / "catalog/suppliers.csv").open() as handle:
         assert len(list(csv.DictReader(handle))) == 60
     with (tmp_path / "eval/erp/disruptions.csv").open() as handle:

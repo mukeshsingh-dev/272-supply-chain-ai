@@ -15,7 +15,7 @@ C4Context
   Person(manager, "Supply manager", "Gives final approval on endorsed orders, may change quantities")
   Person(admin, "Admin", "Manages settings, models and jobs; never approves orders")
 
-  System(platform, "Supply chain optimization platform", "Loads daily ERP feeds, forecasts demand per product and warehouse, flags stockout and overstock risk, recommends reorders and transfers, routes them through approval into draft purchase orders, keeps an audit trail")
+  System(platform, "Supply chain optimization platform", "Loads daily ERP feeds, forecasts demand per product and store, flags stockout and overstock risk at six regional hubs and 30 stores, recommends supplier reorders and hub-to-store trucks, routes them through approval into draft purchase orders, keeps an audit trail")
 
   System_Ext(erp, "Legacy ERP", "Exports daily sales, inventory, purchase-order and receipt feeds as CSV")
   System_Ext(storage, "Object storage", "Local folder or Amazon S3 (SSE-S3)")

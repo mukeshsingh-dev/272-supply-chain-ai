@@ -8,19 +8,23 @@ import { WarehouseSelect } from "./WarehouseSelect";
 
 setupMockApi();
 
-const warehouse = (warehouseId: string, city: string) => ({
-  warehouseId, name: `${city} DC`, city, state: "", latitude: 0, longitude: 0,
+const location = (warehouseId: string, city: string, hubId: string | null = null) => ({
+  warehouseId, name: city, city, state: "", latitude: 0, longitude: 0,
+  locationType: hubId ? "STORE" : "HUB", region: hubId ? "WEST" : "WEST", hubId,
   high: 0, medium: 0, low: 0, overstocked: 0, pendingInbound: 0, pendingOutbound: 0,
 });
 
 describe("WarehouseSelect", () => {
-  it("lists the warehouses the API returns, sorted by id", async () => {
+  it("lists the hubs first, then each hub's stores under its region", async () => {
     server.use(
-      http.get("*/api/v1/warehouses", () => HttpResponse.json([warehouse("WH-02", "Dallas"), warehouse("WH-01", "Los Angeles")])),
+      http.get("*/api/v1/warehouses", () =>
+        HttpResponse.json([location("ST-02", "Las Vegas", "HUB-W"), location("HUB-W", "Los Angeles"), location("ST-01", "Reno", "HUB-W")]),
+      ),
     );
     renderAs("vic.viewer", <WarehouseSelect id="w" value="" onChange={() => undefined} />);
     const select = screen.getByRole("combobox");
-    await within(select).findByRole("option", { name: "WH-01 · Los Angeles" });
-    expect(within(select).getAllByRole("option").map((o) => o.getAttribute("value"))).toEqual(["", "WH-01", "WH-02"]);
+    await within(select).findByRole("option", { name: "HUB-W · Los Angeles" });
+    expect(within(select).getAllByRole("option").map((o) => o.getAttribute("value"))).toEqual(["", "HUB-W", "ST-01", "ST-02"]);
+    expect(within(select).getByRole("group", { name: "West stores" })).toBeInTheDocument();
   });
 });

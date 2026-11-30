@@ -155,6 +155,7 @@ public class PlatformReadService {
                 )
                 SELECT w.warehouse_id AS "warehouseId", w.warehouse_name AS name, w.city,
                     '' AS state, w.latitude, w.longitude,
+                    w.location_type AS "locationType", w.region, w.hub_id AS "hubId",
                     COALESCE(r.high, 0) AS high, COALESCE(r.medium, 0) AS medium,
                     COALESCE(r.low, 0) AS low, COALESCE(r.overstocked, 0) AS overstocked,
                     COALESCE(inbound.quantity, 0) AS "pendingInbound",
@@ -163,12 +164,15 @@ public class PlatformReadService {
                 LEFT JOIN risks r ON r.warehouse_id = w.warehouse_id
                 LEFT JOIN inbound ON inbound.warehouse_id = w.warehouse_id
                 LEFT JOIN outbound ON outbound.warehouse_id = w.warehouse_id
-                ORDER BY w.warehouse_id
+                ORDER BY w.location_type, w.warehouse_id
                 """)
                 .query((rs, row) -> {
                     Map<String, Object> result = new java.util.LinkedHashMap<>();
                     result.put("warehouseId", rs.getString("warehouseId"));
                     result.put("name", rs.getString("name"));
+                    result.put("locationType", rs.getString("locationType"));
+                    result.put("region", rs.getString("region"));
+                    result.put("hubId", rs.getString("hubId"));
                     result.put("city", rs.getString("city"));
                     result.put("state", rs.getString("state"));
                     result.put("latitude", rs.getBigDecimal("latitude"));

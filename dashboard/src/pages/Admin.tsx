@@ -41,7 +41,7 @@ function Engine() {
     {
       kind: "OPTIMIZATION",
       title: "Optimization",
-      text: "Reassess every product at every warehouse and replace the waiting suggestions. Run it after an inventory upload.",
+      text: "Reassess every product at every hub and store and replace the waiting suggestions. Run it after an inventory upload.",
       label: "Run optimization",
       pending: optimize.isPending,
       run: () => optimize.mutate(),

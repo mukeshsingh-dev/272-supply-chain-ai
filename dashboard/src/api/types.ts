@@ -33,6 +33,9 @@ export interface Summary {
   forecastServiceCircuit: "CLOSED" | "OPEN" | "HALF_OPEN" | string;
 }
 
+export type LocationType = "HUB" | "STORE";
+
+/** A hub or a store. Suppliers ship to hubs; each hub trucks stock to the stores in its region. */
 export interface Warehouse {
   warehouseId: string;
   name: string;
@@ -40,6 +43,10 @@ export interface Warehouse {
   state: string;
   latitude: number;
   longitude: number;
+  locationType: LocationType;
+  region: string | null;
+  /** The hub that restocks this store; null for a hub. */
+  hubId: string | null;
   high: number;
   medium: number;
   low: number;

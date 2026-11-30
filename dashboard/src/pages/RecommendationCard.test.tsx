@@ -16,8 +16,8 @@ function line(id: string, productName: string, quantity: number): Recommendation
     kind: "TRANSFER",
     sku: `SKU-${id.slice(-4)}`,
     productName,
-    warehouseId: "WH-06",
-    sourceWarehouseId: "WH-05",
+    warehouseId: "HUB-S",
+    sourceWarehouseId: "HUB-E",
     supplierId: null,
     quantity,
     unitCost: 10,
@@ -27,7 +27,7 @@ function line(id: string, productName: string, quantity: number): Recommendation
     leadDays: 4,
     expectedArrival: "2026-01-04",
     riskLevel: "HIGH",
-    reason: "Transfer surplus stock to cover high risk",
+    reason: "Move spare stock from another hub to cover high risk",
     status: "PENDING_REVIEW",
     endorsedBy: null,
     decidedBy: null,
@@ -41,7 +41,7 @@ describe("truck card", () => {
 
   it("names the truck and lists its products", async () => {
     renderAs("pat.planner", <RecommendationCard rec={lines[0]} lines={lines} plannerLimit={10000} />, "/approvals");
-    expect(await screen.findByRole("heading", { name: "Truck TRK-3F9A21 · WH-05 → WH-06" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Truck TRK-3F9A21 · HUB-E → HUB-S" })).toBeInTheDocument();
     expect(screen.getByText("Greek Yogurt")).toBeInTheDocument();
     expect(screen.getByText("Paper Towels")).toBeInTheDocument();
   });

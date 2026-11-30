@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { project } from "./geo";
 import { layoutRoutes, warehouseObstacles, type Obstacle, type PlacedRoute, type Route } from "./layout";
 
-// The 8 warehouses and the routes live on AWS on 2026-11-28 (pending and approved-in-transit transfers).
+// Eight spread-out locations and a dense set of long routes between them (the busiest map the layout has had to draw).
 const WAREHOUSES: [string, number, number][] = [
   ["WH-01", -118.2437, 34.0522],
   ["WH-02", -122.3321, 47.6062],
