@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { DEMO_PASSWORD, DEMO_USERS } from "../auth/demoUsers";
+import { DEMO_USERS } from "../auth/demoUsers";
 import { useSession } from "../auth/session";
 import { fmt } from "../api/format";
 
@@ -17,7 +17,7 @@ export function SignIn() {
           </div>
         </div>
         <p className="muted">
-          Forecasts, stockout risk, supplier orders and hub-to-store trucks for 200 products across 6 regional hubs and 30 stores.
+          Forecasts, stockout risk, supplier orders and hub-to-store trucks for 1000+ products across 6 regional hubs and 30 stores.
         </p>
         {session.error && (
           <div className="notice error" role="alert">
@@ -33,7 +33,7 @@ export function SignIn() {
             }}
           >
             <label className="field">
-              <span>Demo user</span>
+              <span>User</span>
               <select id="signin-user" className="input" value={username} onChange={(e) => setUsername(e.target.value)}>
                 {DEMO_USERS.map((user) => (
                   <option key={user.username} value={user.username}>
@@ -42,9 +42,6 @@ export function SignIn() {
                 ))}
               </select>
             </label>
-            <p className="muted">
-              Password for every demo user: <strong className="mono">{DEMO_PASSWORD}</strong>
-            </p>
             <button type="submit" className="btn primary">
               Sign in
             </button>

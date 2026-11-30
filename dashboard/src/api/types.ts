@@ -213,11 +213,23 @@ export interface DraftOrder {
   quantity: number;
   totalValue: number;
   freightCost: number | null;
+  /** The truck this line rides on; its first characters make the TRK id. */
+  shipmentId?: string | null;
+  distanceMiles?: number | null;
+  /** Days from approval to arrival: a loading day plus a day per 500 miles. */
+  leadDays?: number;
+  /** The day the truck leaves the hub; the day before is spent loading. */
+  leavesOn?: string;
   expectedArrival: string;
-  status: string;
+  status: OrderStatus;
+  startedAt?: string | null;
+  arrivedAt?: string | null;
   createdBy: string;
   createdAt: string;
 }
+
+/** Where a truck is: loading at the hub, on the road, or delivered. */
+export type OrderStatus = "NOT_STARTED" | "IN_TRANSIT" | "ARRIVED";
 
 export interface AuditEntry {
   auditId: number;

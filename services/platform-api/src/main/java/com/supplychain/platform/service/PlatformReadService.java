@@ -394,42 +394,6 @@ public class PlatformReadService {
                 "rowsQuarantined", feed.get("rowsQuarantined"));
     }
 
-    public PageResponse<Map<String, Object>> orders(String kind, int page, int size) {
-        validatePage(page, size);
-        if (kind != null && !kind.isBlank() && !List.of("PURCHASE", "TRANSFER").contains(kind)) {
-            throw ApiException.badRequest("kind must be PURCHASE or TRANSFER");
-        }
-        long total = jdbc.sql("SELECT count(*) FROM app.draft_order WHERE (CAST(:kind AS text) IS NULL OR kind = :kind)")
-                .param("kind", blankToNull(kind))
-                .query(Long.class)
-                .single();
-        List<Map<String, Object>> items = jdbc.sql("""
-                SELECT o.order_id AS "orderId", o.line_no AS "lineNo", o.kind, o.recommendation_id AS "recommendationId",
-                    o.sku, p.product_name AS "productName", o.warehouse_id AS "warehouseId",
-                    o.source_warehouse_id AS "sourceWarehouseId", o.supplier_id AS "supplierId",
-                    o.quantity, o.total_value AS "totalValue", o.freight_cost AS "freightCost",
-                    o.expected_arrival AS "expectedArrival", o.status, o.created_by AS "createdBy",
-                    o.created_at AS "createdAt"
-                FROM app.draft_order o JOIN core.dim_product p ON p.sku = o.sku
-                WHERE (CAST(:kind AS text) IS NULL OR o.kind = :kind)
-                ORDER BY o.created_at DESC, o.order_id DESC, o.line_no OFFSET :offset LIMIT :size
-                """)
-                .param("kind", blankToNull(kind))
-                .param("offset", page * size)
-                .param("size", size)
-                .query((rs, row) -> {
-                    Map<String, Object> item = new java.util.LinkedHashMap<>();
-                    for (String column : List.of("orderId", "lineNo", "kind", "recommendationId", "sku", "productName",
-                            "warehouseId", "sourceWarehouseId", "supplierId", "quantity", "totalValue",
-                            "freightCost", "expectedArrival", "status", "createdBy", "createdAt")) {
-                        item.put(column, rs.getObject(column));
-                    }
-                    return item;
-                })
-                .list();
-        return PageResponse.of(items, page, size, total);
-    }
-
     private Map<String, Object> mapRisk(java.sql.ResultSet rs) throws java.sql.SQLException {
         var result = new java.util.LinkedHashMap<String, Object>();
         for (String column : List.of("sku", "productName", "categoryCode", "warehouseId", "onHand", "onOrder",

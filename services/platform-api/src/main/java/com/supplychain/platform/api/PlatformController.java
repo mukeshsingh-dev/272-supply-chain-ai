@@ -4,6 +4,7 @@ import com.supplychain.platform.service.AuditService;
 import com.supplychain.platform.service.EvaluationService;
 import com.supplychain.platform.service.ForecastClient;
 import com.supplychain.platform.service.OptimizationService;
+import com.supplychain.platform.service.OrderService;
 import com.supplychain.platform.service.PlatformReadService;
 import com.supplychain.platform.service.RecommendationService;
 import com.supplychain.platform.service.SettingService;
@@ -48,6 +49,7 @@ public class PlatformController {
     private final ForecastClient forecastClient;
     private final EvaluationService evaluationService;
     private final AuditService auditService;
+    private final OrderService orderService;
     private final HttpServletRequest request;
 
     public PlatformController(
@@ -58,6 +60,7 @@ public class PlatformController {
             ForecastClient forecastClient,
             EvaluationService evaluationService,
             AuditService auditService,
+            OrderService orderService,
             HttpServletRequest request) {
         this.readService = readService;
         this.recommendationService = recommendationService;
@@ -66,6 +69,7 @@ public class PlatformController {
         this.forecastClient = forecastClient;
         this.evaluationService = evaluationService;
         this.auditService = auditService;
+        this.orderService = orderService;
         this.request = request;
     }
 
@@ -186,9 +190,17 @@ public class PlatformController {
     @GetMapping("/orders")
     public PageResponse<Map<String, Object>> orders(
             @RequestParam(required = false) String kind,
+            @RequestParam(required = false) String status,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "50") int size) {
-        return readService.orders(kind, page, size);
+        return orderService.list(kind, status, page, size);
+    }
+
+    /** Marks a truck as on the way (IN_TRANSIT) or arrived (ARRIVED); status only moves forward. */
+    @PostMapping("/orders/{orderId}/status")
+    @PreAuthorize("hasAnyRole('PLANNER', 'SUPPLY_MANAGER', 'ADMIN')")
+    public Map<String, Object> advanceOrder(@PathVariable String orderId, @Valid @RequestBody OrderStatusRequest body) {
+        return orderService.advance(orderId, body.status());
     }
 
     @GetMapping("/audit")
@@ -356,6 +368,8 @@ public class PlatformController {
     public record RejectRequest(@NotBlank @Size(max = 500) String comment, @Size(max = 500) List<UUID> lineIds) {}
 
     public record SettingUpdateRequest(@NotNull BigDecimal value) {}
+
+    public record OrderStatusRequest(@NotBlank String status) {}
 
     public record ActivationRequest(@NotBlank @Size(min = 3, max = 500) String reason) {}
 }

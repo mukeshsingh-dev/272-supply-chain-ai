@@ -1,7 +1,7 @@
 import { http, HttpResponse, type JsonBodyType } from "msw";
-import type { Decision, Recommendation, RecommendationStatus, Role, Summary, Warehouse } from "../api/types";
+import type { Decision, OrderStatus, Recommendation, RecommendationStatus, Role, Summary, Warehouse } from "../api/types";
 import { FEED_COLUMNS, parseCsv } from "../pages/feedCsv";
-import { AS_OF, DEMO_USERS, arrivalIfApprovedToday, EVALUATION_ROWS, PRODUCTS, WAREHOUSES, freshState, openOrdersFor, seriesFor, type MockState } from "./data";
+import { AS_OF, DEMO_USERS, addDays, arrivalIfApprovedToday, EVALUATION_ROWS, PRODUCTS, WAREHOUSES, freshState, openOrdersFor, seriesFor, type MockState } from "./data";
 
 let state: MockState = freshState();
 
@@ -238,7 +238,9 @@ export const handlers = [
       state.orders.unshift({
         orderId: draftOrderId, kind: rec.kind === "TRANSFER" ? "TRANSFER" : "PURCHASE", recommendationId: rec.recommendationId, sku: rec.sku,
         productName: rec.productName, warehouseId: rec.warehouseId, sourceWarehouseId: rec.sourceWarehouseId, supplierId: rec.supplierId,
-        quantity, totalValue: value, freightCost: rec.freightCost, expectedArrival: rec.expectedArrival, status: "DRAFT",
+        quantity, totalValue: value, freightCost: rec.freightCost, expectedArrival: rec.expectedArrival, status: "NOT_STARTED",
+        leavesOn: addDays(rec.expectedArrival, -Math.max(rec.leadDays - 1, 0)), startedAt: null, arrivedAt: null,
+        shipmentId: rec.shipmentId ?? null, distanceMiles: rec.distanceMiles ?? null, leadDays: rec.leadDays,
         createdBy: user.username, createdAt: new Date().toISOString(),
       });
     }
@@ -271,7 +273,27 @@ export const handlers = [
   http.get(`${API}/orders`, secured("any", ({ request }) => {
     const url = new URL(request.url);
     const kind = url.searchParams.get("kind");
-    return HttpResponse.json(page(state.orders.filter((o) => !kind || o.kind === kind), url));
+    const status = url.searchParams.get("status");
+    return HttpResponse.json(page(state.orders.filter((o) => (!kind || o.kind === kind) && (!status || o.status === status)), url));
+  })),
+
+  http.post(`${API}/orders/:orderId/status`, secured(["PLANNER", "SUPPLY_MANAGER", "ADMIN"], async ({ request, params, user }) => {
+    const path = new URL(request.url).pathname;
+    const lines = state.orders.filter((o) => o.orderId === params.orderId);
+    if (lines.length === 0) return problem(404, "Not Found", `order ${params.orderId} not found`, path);
+    const body = (await request.json().catch(() => ({}))) as { status?: OrderStatus };
+    const order: OrderStatus[] = ["NOT_STARTED", "IN_TRANSIT", "ARRIVED"];
+    if (body.status !== "IN_TRANSIT" && body.status !== "ARRIVED") return problem(400, "Bad Request", "status must be IN_TRANSIT or ARRIVED", path);
+    const current = lines[0].status;
+    if (order.indexOf(body.status) <= order.indexOf(current)) return problem(409, "Conflict", `order ${params.orderId} is already ${current}`, path);
+    const now = new Date().toISOString();
+    for (const line of lines) {
+      line.status = body.status;
+      line.startedAt = line.startedAt ?? now;
+      if (body.status === "ARRIVED") line.arrivedAt = now;
+    }
+    audit(user, body.status === "ARRIVED" ? "ORDER_ARRIVED" : "ORDER_STARTED", "draft_order", String(params.orderId), { status: current }, { status: body.status });
+    return HttpResponse.json({ orderId: params.orderId, status: body.status });
   })),
 
   http.get(`${API}/audit`, secured(["SUPPLY_MANAGER", "ADMIN"], ({ request }) => {

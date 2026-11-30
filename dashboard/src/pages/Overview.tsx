@@ -79,7 +79,7 @@ export function Overview() {
   const pending = s.approvals.pendingReview + s.approvals.pendingManager;
   const quarantineShare = s.data.rowsLoaded + s.data.rowsQuarantined > 0 ? s.data.rowsQuarantined / (s.data.rowsLoaded + s.data.rowsQuarantined) : 0;
   const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
-  const orders = s.orders.purchaseOrders + s.orders.transferOrders;
+  const orders = s.orders.transferOrders;
   const steps: Step[] = [
     {
       label: "Feeds",
@@ -114,10 +114,10 @@ export function Overview() {
       to: "/approvals",
     },
     {
-      label: "Orders",
+      label: "Truck orders",
       value: fmt.int(orders),
-      note: `draft orders · ${fmt.money(s.orders.value)}`,
-      status: `${fmt.int(s.orders.purchaseOrders)} purchase · ${fmt.int(s.orders.transferOrders)} transfer`,
+      note: `approved trucks · ${fmt.money(s.orders.value)}`,
+      status: "Track: not started, on the way, arrived",
       tone: "neutral",
       to: "/orders",
     },

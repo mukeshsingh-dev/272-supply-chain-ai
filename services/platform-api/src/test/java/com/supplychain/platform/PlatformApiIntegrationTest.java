@@ -432,6 +432,46 @@ class PlatformApiIntegrationTest {
     }
 
     @Test
+    void anApprovedTruckIsTrackedFromNotStartedToArrived() throws Exception {
+        UUID[] lines = createShipment(300, 200);
+        mockMvc.perform(approveAs(lines[0], "pat.planner", "PLANNER", "\"1\"", "{}")).andExpect(status().isOk());
+        String orderId = jdbc.queryForObject(
+                "SELECT order_id FROM app.draft_order WHERE recommendation_id = ?", String.class, lines[0]);
+
+        mockMvc.perform(get("/api/v1/orders").param("kind", "TRANSFER").param("status", "NOT_STARTED")
+                        .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_VIEWER"))))
+                .andExpect(status().isOk())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath(
+                        "$.items[?(@.orderId == '" + orderId + "')].status").value(
+                        org.hamcrest.Matchers.everyItem(org.hamcrest.Matchers.is("NOT_STARTED"))));
+
+        mockMvc.perform(orderStatusAs(orderId, "VIEWER", "IN_TRANSIT")).andExpect(status().isForbidden());
+        mockMvc.perform(orderStatusAs(orderId, "PLANNER", "IN_TRANSIT")).andExpect(status().isOk());
+        mockMvc.perform(orderStatusAs(orderId, "PLANNER", "IN_TRANSIT")).andExpect(status().isConflict());
+        mockMvc.perform(orderStatusAs(orderId, "PLANNER", "NOT_STARTED")).andExpect(status().isBadRequest());
+        mockMvc.perform(orderStatusAs(orderId, "SUPPLY_MANAGER", "ARRIVED")).andExpect(status().isOk());
+
+        org.junit.jupiter.api.Assertions.assertEquals(2, jdbc.queryForObject(
+                "SELECT count(*) FROM app.draft_order WHERE order_id = ? AND status = 'ARRIVED'"
+                        + " AND started_at IS NOT NULL AND arrived_at IS NOT NULL",
+                Integer.class, orderId));
+        org.junit.jupiter.api.Assertions.assertEquals(2, jdbc.queryForObject(
+                "SELECT count(*) FROM app.audit_log WHERE entity_type = 'draft_order' AND entity_id = ?"
+                        + " AND action IN ('ORDER_STARTED', 'ORDER_ARRIVED')",
+                Integer.class, orderId));
+    }
+
+    private org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder orderStatusAs(
+            String orderId, String role, String to) {
+        return post("/api/v1/orders/{orderId}/status", orderId)
+                .with(jwt().jwt(jwt -> jwt.claim("preferred_username", "pat.planner"))
+                        .authorities(new SimpleGrantedAuthority("ROLE_" + role)))
+                .header("Idempotency-Key", "order-" + UUID.randomUUID())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"status\":\"" + to + "\"}");
+    }
+
+    @Test
     void shipmentTotalDecidesWhetherAManagerIsNeeded() throws Exception {
         UUID[] lines = createShipment(600, 600);
 

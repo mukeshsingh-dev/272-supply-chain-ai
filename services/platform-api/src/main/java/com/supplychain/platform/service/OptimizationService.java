@@ -365,7 +365,7 @@ public class OptimizationService {
                     cell.warehouseId(),
                     cell.latitude(),
                     cell.longitude(),
-                    assessment.recommendedQuantity(),
+                    truckUnits(target),
                     truckMustBeat(cell),
                     freightRate,
                     hubSources(bySku, cell, promised),
@@ -425,6 +425,17 @@ public class OptimizationService {
     private static final int ROUTINE_LINES_PER_TRUCK = 8;
 
     /**
+     * A store truck carries twice the risk engine's top-up, so the store is covered for about two review
+     * periods and each card is a fuller truck. The hub can still only send what it has spare.
+     */
+    private static final int STORE_TRUCK_MULTIPLIER = 2;
+
+    private static int truckUnits(EvaluatedCell target) {
+        int units = target.assessment().recommendedQuantity();
+        return target.cell().isHub() ? units : units * STORE_TRUCK_MULTIPLIER;
+    }
+
+    /**
      * The next delivery to each store: products that would run out by the day after this truck lands (when a
      * later truck would be too late) get a line from the store's own hub, if the hub can spare it, up to
      * {@link #ROUTINE_LINES_PER_TRUCK} per store, soonest stockout first. Lines to the same store share one
@@ -471,7 +482,7 @@ public class OptimizationService {
             }
             CellKey hubKey = new CellKey(cell.sku(), cell.hubId());
             int spare = spareFor(hub, cell) - promised.getOrDefault(hubKey, 0);
-            int quantity = Math.min(target.assessment().recommendedQuantity(), spare);
+            int quantity = Math.min(truckUnits(target), spare);
             if (quantity <= 0) {
                 continue;
             }

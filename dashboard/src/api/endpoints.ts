@@ -3,6 +3,7 @@ import type {
   AuditEntry,
   Decision,
   DraftOrder,
+  OrderStatus,
   Evaluation,
   FeedKind,
   FeedUploadResult,
@@ -81,8 +82,15 @@ export const api = {
       ifMatch: version,
       idempotencyKey: crypto.randomUUID(),
     }),
-  orders: (params: { kind?: string; page: number; size: number }, signal?: AbortSignal) =>
+  orders: (params: { kind?: string; status?: string; page: number; size: number }, signal?: AbortSignal) =>
     get<Page<DraftOrder>>(`/orders${query({ ...params })}`, signal),
+  /** Marks a truck on the way or arrived; status only moves forward. */
+  advanceOrder: (orderId: string, status: Exclude<OrderStatus, "NOT_STARTED">) =>
+    request<{ orderId: string; status: OrderStatus }>(`/orders/${encodeURIComponent(orderId)}/status`, {
+      method: "POST",
+      body: { status },
+      idempotencyKey: crypto.randomUUID(),
+    }),
   audit: (filters: AuditFilters, signal?: AbortSignal) => get<Page<AuditEntry>>(`/audit${query({ ...filters })}`, signal),
   settings: (signal?: AbortSignal) => get<Setting[]>("/settings", signal),
   updateSetting: (key: string, value: number, version: number) =>
