@@ -16,20 +16,34 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import jakarta.annotation.PreDestroy;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.context.event.EventListener;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 public class OptimizationService {
+    private static final Logger log = LoggerFactory.getLogger(OptimizationService.class);
+
     private final JdbcClient jdbc;
     private final JdbcTemplate jdbcTemplate;
     private final AuditService audit;
     private final ObjectMapper objectMapper;
     private final ApplicationEventPublisher events;
     private final java.time.Clock clock;
+    private final TransactionTemplate transactions;
+    private final ExecutorService executor =
+            Executors.newSingleThreadExecutor(Thread.ofVirtual().name("optimization").factory());
 
     public OptimizationService(
             JdbcClient jdbc,
@@ -37,18 +51,93 @@ public class OptimizationService {
             AuditService audit,
             ObjectMapper objectMapper,
             ApplicationEventPublisher events,
-            java.time.Clock clock) {
+            java.time.Clock clock,
+            PlatformTransactionManager transactionManager) {
         this.jdbc = jdbc;
         this.jdbcTemplate = jdbcTemplate;
         this.audit = audit;
         this.objectMapper = objectMapper;
         this.events = events;
         this.clock = clock;
+        this.transactions = new TransactionTemplate(transactionManager);
     }
 
-    @Transactional
-    public Map<String, Object> run() {
+    @EventListener(ApplicationReadyEvent.class)
+    public void failInterruptedRuns() {
+        jdbc.sql("""
+                UPDATE app.optimization_run
+                SET status = 'FAILED', finished_at = now(), error = 'interrupted by a platform restart'
+                WHERE status = 'RUNNING'
+                """)
+                .update();
+    }
+
+    @PreDestroy
+    public void stop() {
+        executor.shutdownNow();
+    }
+
+    public Map<String, Object> start() {
         ForecastRun forecast = latestForecast();
+        RunContext run = new RunContext(UUID.randomUUID(), forecast, Actor.current(), audit.currentRequestId());
+        try {
+            jdbc.sql("""
+                    INSERT INTO app.optimization_run (run_id, model_version, status, requested_by, finished_at)
+                    VALUES (:runId, :modelVersion, 'RUNNING', :actor, NULL)
+                    """)
+                    .param("runId", run.runId())
+                    .param("modelVersion", forecast.modelVersion())
+                    .param("actor", run.actor().username())
+                    .update();
+        } catch (DuplicateKeyException exception) {
+            throw ApiException.conflict("an optimization run is already in progress; wait for it to finish");
+        }
+        executor.execute(() -> execute(run));
+        return status(run.runId());
+    }
+
+    public Map<String, Object> status(UUID runId) {
+        return jdbc.sql("""
+                SELECT run_id, status, requested_by, started_at, finished_at, result::text AS result, error
+                FROM app.optimization_run WHERE run_id = :runId
+                """)
+                .param("runId", runId)
+                .query((rs, row) -> {
+                    String status = rs.getString("status");
+                    Map<String, Object> value = new LinkedHashMap<>();
+                    value.put("runId", rs.getObject("run_id", UUID.class));
+                    value.put("status", status);
+                    value.put("requestedBy", rs.getString("requested_by"));
+                    value.put("startedAt", rs.getObject("started_at"));
+                    value.put("finishedAt", rs.getObject("finished_at"));
+                    value.put("result", "SUCCEEDED".equals(status) ? readJson(rs.getString("result")) : null);
+                    value.put("error", rs.getString("error"));
+                    return value;
+                })
+                .optional()
+                .orElseThrow(() -> ApiException.notFound("optimization run " + runId + " was not found"));
+    }
+
+    private void execute(RunContext run) {
+        try {
+            transactions.executeWithoutResult(status -> optimize(run));
+        } catch (RuntimeException exception) {
+            log.error("optimization run {} failed", run.runId(), exception);
+            String error = exception instanceof ApiException
+                    ? exception.getMessage()
+                    : "the optimization run failed; the platform log has the details";
+            jdbc.sql("""
+                    UPDATE app.optimization_run SET status = 'FAILED', finished_at = now(), error = :error
+                    WHERE run_id = :runId
+                    """)
+                    .param("error", error)
+                    .param("runId", run.runId())
+                    .update();
+        }
+    }
+
+    private void optimize(RunContext run) {
+        ForecastRun forecast = run.forecast();
         List<Cell> cells = loadCells();
         if (cells.isEmpty()) {
             throw ApiException.conflict("no inventory and demand cells are available for optimization");
@@ -87,6 +176,18 @@ public class OptimizationService {
         if (highRiskLimit > 0) {
             limitHighRisks(evaluated, highRiskLimit, dispatchDate, freightRate);
         }
+        UUID runId = run.runId();
+        String actor = run.actor().username();
+
+        int superseded = supersedePendingRecommendations(run);
+        List<String> recommendedLevels = highRiskLimit > 0 ? List.of("HIGH") : List.of("HIGH", "MEDIUM");
+        List<NewRecommendation> recommendations =
+                buildRecommendations(runId, evaluated, freightRate, dispatchDate, recommendedLevels);
+        insertRecommendations(recommendations);
+        if (highRiskLimit > 0) {
+            // Whatever the ranking guessed, High is only kept where a card was actually planned.
+            demoteHighWithoutCard(evaluated, recommendations);
+        }
         for (EvaluatedCell result : evaluated.values()) {
             RiskEngine.Assessment assessment = result.assessment();
             if ("HIGH".equals(assessment.riskLevel())) {
@@ -98,18 +199,6 @@ public class OptimizationService {
                 overstocked++;
             }
         }
-
-        UUID runId = UUID.randomUUID();
-        String actor = Actor.current().username();
-        jdbc.sql("""
-                INSERT INTO app.optimization_run (run_id, as_of_date, model_version, status, requested_by)
-                VALUES (:runId, :asOfDate, :modelVersion, 'SUCCEEDED', :actor)
-                """)
-                .param("runId", runId)
-                .param("asOfDate", asOfDate)
-                .param("modelVersion", forecast.modelVersion())
-                .param("actor", actor)
-                .update();
 
         jdbcTemplate.batchUpdate("""
                 INSERT INTO app.risk_assessment
@@ -140,12 +229,6 @@ public class OptimizationService {
             statement.setInt(14, assessment.safetyStock());
             statement.setInt(15, assessment.reorderPoint());
         });
-
-        int superseded = supersedePendingRecommendations();
-        List<String> recommendedLevels = highRiskLimit > 0 ? List.of("HIGH") : List.of("HIGH", "MEDIUM");
-        List<NewRecommendation> recommendations =
-                buildRecommendations(runId, evaluated, freightRate, dispatchDate, recommendedLevels);
-        insertRecommendations(recommendations);
         long reorders = recommendations.stream().filter(value -> "REORDER".equals(value.kind())).count();
         long transfers = recommendations.stream().filter(value -> "TRANSFER".equals(value.kind())).count();
         Map<String, Object> summary = Map.of(
@@ -159,13 +242,19 @@ public class OptimizationService {
                 "reorders", reorders,
                 "transfers", transfers,
                 "superseded", superseded);
-        jdbc.sql("UPDATE app.optimization_run SET result = CAST(:result AS jsonb) WHERE run_id = :runId")
+        jdbc.sql("""
+                UPDATE app.optimization_run
+                SET status = 'SUCCEEDED', as_of_date = :asOfDate, model_version = :modelVersion,
+                    result = CAST(:result AS jsonb), finished_at = clock_timestamp()
+                WHERE run_id = :runId
+                """)
+                .param("asOfDate", asOfDate)
+                .param("modelVersion", forecast.modelVersion())
                 .param("result", writeJson(summary))
                 .param("runId", runId)
                 .update();
-        audit.record("OPTIMIZATION_RUN", "optimization_run", runId.toString(), null, summary);
+        audit.record(run.actor(), run.requestId(), "OPTIMIZATION_RUN", "optimization_run", runId.toString(), null, summary);
         events.publishEvent(new RiskAlertsRaised(runId, asOfDate, forecast.modelVersion(), actor, highRiskAlerts(evaluated)));
-        return summary;
     }
 
     private static List<RiskAlert> highRiskAlerts(Map<CellKey, EvaluatedCell> evaluated) {
@@ -370,9 +459,7 @@ public class OptimizationService {
                     freightRate,
                     hubSources(bySku, cell, promised),
                     transferDeadline(assessment, dispatchDate));
-            int transferred = 0;
             for (TransferPlanner.Transfer transfer : transfers) {
-                transferred += transfer.quantity();
                 promised.merge(new CellKey(cell.sku(), transfer.sourceWarehouseId()), transfer.quantity(), Integer::sum);
                 result.add(new NewRecommendation(
                         UUID.randomUUID(),
@@ -392,30 +479,8 @@ public class OptimizationService {
                         transferReason(cell, transfer.sourceWarehouseId(), assessment.riskLevel()),
                         null));
             }
-            // A truck that lands before the stockout covers the urgent need; a top-up reorder for the rest would
-            // land weeks later and read as late, so it is left to the normal buying cycle. Suppliers deliver only
-            // to hubs, so a hub no truck can reach gets a reorder; a store no hub can restock in time is covered
-            // when its hub's own shortage is planned.
-            int reorderQuantity = Math.max(0, assessment.recommendedQuantity() - transferred);
-            if (cell.isHub() && reorderQuantity > 0 && transfers.isEmpty()) {
-                result.add(new NewRecommendation(
-                        UUID.randomUUID(),
-                        runId,
-                        "REORDER",
-                        cell.sku(),
-                        cell.warehouseId(),
-                        null,
-                        cell.supplierId(),
-                        reorderQuantity,
-                        cell.unitCost(),
-                        0,
-                        0,
-                        (int) Math.ceil(cell.leadTimeDays()),
-                        dispatchDate.plusDays((long) Math.ceil(cell.leadTimeDays())),
-                        assessment.riskLevel(),
-                        "Reorder from the supplier to cover " + assessment.riskLevel().toLowerCase() + " risk at the hub",
-                        null));
-            }
+            // Trucks only: supplier buying is left to the normal buying cycle, so the app suggests no supplier
+            // reorders. A hub no other hub can reach in time gets no card (and is not kept High).
         }
         result.addAll(routineStoreRestocks(runId, cells, bySku, promised, targets, freightRate, dispatchDate));
         return consolidateShipments(topUpStoreTrucks(result, cells, promised));
@@ -579,7 +644,7 @@ public class OptimizationService {
         return recommendations.stream().map(value -> replaced.getOrDefault(value.id(), value)).toList();
     }
 
-    private int supersedePendingRecommendations() {
+    private int supersedePendingRecommendations(RunContext run) {
         List<SupersededRecommendation> rows = jdbc.sql("""
                 WITH existing AS (
                     SELECT recommendation_id, status FROM app.recommendation
@@ -601,7 +666,7 @@ public class OptimizationService {
         if (rows.isEmpty()) {
             return 0;
         }
-        Actor actor = Actor.current();
+        Actor actor = run.actor();
         jdbcTemplate.batchUpdate("""
                 INSERT INTO app.recommendation_event
                     (recommendation_id, from_status, to_status, actor, actor_roles, comment)
@@ -613,14 +678,13 @@ public class OptimizationService {
             statement.setString(4, writeJson(actor.roles()));
         });
         for (SupersededRecommendation recommendation : rows) {
-            audit.record("RECOMMENDATION_SUPERSEDED", "recommendation", recommendation.id().toString(),
+            audit.record(actor, run.requestId(), "RECOMMENDATION_SUPERSEDED", "recommendation", recommendation.id().toString(),
                     Map.of("status", recommendation.status()), Map.of("status", "SUPERSEDED"));
         }
         return rows.size();
     }
 
     private void insertRecommendations(List<NewRecommendation> recommendations) {
-        Actor actor = Actor.current();
         jdbcTemplate.batchUpdate("""
                 INSERT INTO app.recommendation
                     (recommendation_id, run_id, kind, sku, warehouse_id, source_warehouse_id, supplier_id,
@@ -728,20 +792,40 @@ public class OptimizationService {
     }
 
     /**
-     * Whether the optimizer can suggest something to approve: a hub can reorder from its supplier, and a store
-     * needs a hub (its own or a neighbor) with stock to spare, whenever the truck lands.
+     * Whether the optimizer will plan a truck for this risk: a hub (the store's own or a neighbor, or for a hub
+     * another hub) with stock to spare whose truck lands before the shelf empties, or any time if it is empty.
      */
-    private static boolean actionable(EvaluatedCell target, Map<String, List<EvaluatedCell>> bySku, double freightRate) {
+    private static boolean actionable(
+            EvaluatedCell target, Map<String, List<EvaluatedCell>> bySku, double freightRate, LocalDate dispatchDate,
+            boolean reachable) {
         int quantity = target.assessment().recommendedQuantity();
         if (quantity <= 0) {
             return false;
         }
-        if (target.cell().isHub()) {
-            return true;
+        LocalDate stockout = target.assessment().projectedStockoutDate();
+        if (stockout != null && stockout.isAfter(dispatchDate)) {
+            // Still on the shelf today: a truck is planned only if it lands before the shelf empties.
+            return reachable;
         }
+        // Already empty: any hub with stock to spare refills it.
         Cell cell = target.cell();
         return !TransferPlanner.plan(cell.warehouseId(), cell.latitude(), cell.longitude(), quantity,
                 truckMustBeat(cell), freightRate, hubSources(bySku, cell, Map.of()), null).isEmpty();
+    }
+
+    private static void demoteHighWithoutCard(
+            Map<CellKey, EvaluatedCell> evaluated, List<NewRecommendation> recommendations) {
+        java.util.Set<CellKey> withCard = recommendations.stream()
+                .map(value -> new CellKey(value.sku(), value.warehouseId()))
+                .collect(java.util.stream.Collectors.toSet());
+        evaluated.replaceAll((key, value) -> "HIGH".equals(value.assessment().riskLevel()) && !withCard.contains(key)
+                ? new EvaluatedCell(value.cell(), asMedium(value.assessment()))
+                : value);
+    }
+
+    private static RiskEngine.Assessment asMedium(RiskEngine.Assessment a) {
+        return new RiskEngine.Assessment("MEDIUM", a.safetyStock(), a.reorderPoint(), a.recommendedQuantity(),
+                a.daysOfCover(), a.projectedStockoutDate(), a.overstocked());
     }
 
     /** Whether a truck from some hub with spare stock can land before this product runs out. */
@@ -781,16 +865,15 @@ public class OptimizationService {
         Map<CellKey, Boolean> actionable = new java.util.HashMap<>();
         evaluated.forEach((key, value) -> {
             if ("HIGH".equals(value.assessment().riskLevel())) {
-                reachable.put(key, reachableInTime(value, bySku, dispatchDate, freightRate));
-                actionable.put(key, actionable(value, bySku, freightRate));
+                boolean canReach = reachableInTime(value, bySku, dispatchDate, freightRate);
+                reachable.put(key, canReach);
+                actionable.put(key, actionable(value, bySku, freightRate, dispatchDate, canReach));
             }
         });
         List<Map.Entry<CellKey, EvaluatedCell>> ranked = evaluated.entrySet().stream()
                 .filter(entry -> "HIGH".equals(entry.getValue().assessment().riskLevel()))
                 .sorted(Comparator
-                        // Risks with nothing to approve go last: a delivery already on the way covers the
-                        // quantity (it just lands late), or no hub has stock to spare. The list fills with
-                        // risks that come with a card first.
+                        // Risks with nothing to approve go last (and drop to Medium below).
                         .comparing((Map.Entry<CellKey, EvaluatedCell> entry) -> !actionable.get(entry.getKey()))
                         .thenComparing(entry -> !reachable.get(entry.getKey()))
                         // A store's shelf is where a customer finds it empty, so stores come before hubs.
@@ -801,7 +884,14 @@ public class OptimizationService {
                                         * entry.getValue().cell().unitCost().doubleValue(),
                                 Comparator.reverseOrder()))
                 .toList();
-        for (Map.Entry<CellKey, EvaluatedCell> entry : ranked.subList(Math.min(limit, ranked.size()), ranked.size())) {
+        // High means "act on this now", so it is kept only for risks that come with a card: the top `limit`
+        // of those. A risk with nothing to approve (a late delivery already covers it, or no hub has stock to
+        // spare) drops to Medium even when the list is short.
+        for (int i = 0; i < ranked.size(); i++) {
+            Map.Entry<CellKey, EvaluatedCell> entry = ranked.get(i);
+            if (i < limit && actionable.get(entry.getKey())) {
+                continue;
+            }
             RiskEngine.Assessment a = entry.getValue().assessment();
             entry.setValue(new EvaluatedCell(entry.getValue().cell(), new RiskEngine.Assessment(
                     "MEDIUM",
@@ -861,7 +951,18 @@ public class OptimizationService {
         }
     }
 
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> readJson(String value) {
+        try {
+            return objectMapper.readValue(value, Map.class);
+        } catch (com.fasterxml.jackson.core.JsonProcessingException exception) {
+            throw new IllegalStateException("optimization result could not be read", exception);
+        }
+    }
+
     private record ForecastRun(UUID runId, String modelVersion) {}
+
+    private record RunContext(UUID runId, ForecastRun forecast, Actor actor, String requestId) {}
     private record SupersededRecommendation(UUID id, String status) {}
     private record CellKey(String sku, String warehouseId) {}
     private record EvaluatedCell(Cell cell, RiskEngine.Assessment assessment) {}

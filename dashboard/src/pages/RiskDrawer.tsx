@@ -4,7 +4,6 @@ import { Link } from "react-router-dom";
 import { api } from "../api/endpoints";
 import { fmt } from "../api/format";
 import { RiskChip } from "../components/RiskChip";
-import type { RiskDetail } from "../api/types";
 import { Empty, ErrorState, Loading } from "../components/States";
 import { ForecastChart } from "./ForecastChart";
 import { RecommendationCard } from "./RecommendationCard";
@@ -52,8 +51,8 @@ export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehou
       ? projectStock(start, d.risk.onHand, demandFrom(series.data.data.forecast, start, d.risk.meanDailyDemand), d.openOrders, inbound)
       : null;
   const arrivals = [
-    ...(d?.openOrders ?? []).map((po) => ({ date: po.expectedDate, label: `PO ${po.poId}` })),
-    ...inbound.map((line) => ({ date: line.expectedArrival, label: line.kind === "TRANSFER" ? "Truck lands" : "Reorder lands" })),
+    ...(d?.openOrders ?? []).map((po) => ({ date: po.expectedDate, label: po.poId })),
+    ...inbound.map((line) => ({ date: line.expectedArrival, label: line.kind === "TRANSFER" ? "new truck" : "new reorder" })),
   ];
   return (
     <>
@@ -93,7 +92,11 @@ export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehou
           </div>
           {pending.isLoading && <Loading label="Loading suggestions" />}
           {pending.error && <ErrorState error={pending.error} retry={() => void pending.refetch()} />}
-          {pending.data && cards.length === 0 && <p className="muted" style={{ margin: 0 }}>{noActionReason(d)}</p>}
+          {pending.data && cards.length === 0 && (
+            <p className="muted" style={{ margin: 0 }}>
+              Nothing to approve for this product here.
+            </p>
+          )}
           <div className="rec-list">
             {cards.map((lines) => (
               <div key={`${lines[0].recommendationId}-${lines[0].version}`} style={{ display: "grid", gap: 6 }}>
@@ -133,7 +136,7 @@ export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehou
                 <div><dt>On hand</dt><dd className="num">{fmt.int(d.risk.onHand)}</dd></div>
                 <div><dt>On order</dt><dd className="num">{fmt.int(d.risk.onOrder)}</dd></div>
                 <div><dt>Daily demand</dt><dd className="num">{d.risk.meanDailyDemand.toFixed(1)} ± {d.risk.sdDailyDemand.toFixed(1)}</dd></div>
-                <div><dt>Days of cover</dt><dd className="num">{d.risk.daysOfCover ?? "beyond horizon"}</dd></div>
+                <div><dt>Days of cover incl. on order</dt><dd className="num">{d.risk.daysOfCover == null ? "beyond horizon" : d.risk.daysOfCover.toFixed(1)}</dd></div>
                 <div><dt>Projected stockout</dt><dd>{fmt.date(d.risk.projectedStockoutDate)}</dd></div>
                 <div><dt>Supplier lead time</dt><dd className="num">{d.risk.leadTimeDays.toFixed(1)} days</dd></div>
                 <div><dt>Safety stock</dt><dd className="num">{fmt.int(d.risk.safetyStock)}</dd></div>
@@ -183,22 +186,4 @@ export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehou
       </aside>
     </>
   );
-}
-
-/** Why there is no card: a delivery already on the way covers the quantity, or the product is not at risk. */
-function noActionReason(d: RiskDetail | undefined): string {
-  if (!d) return "Nothing is waiting for this product here.";
-  const late = d.risk.projectedStockoutDate
-    ? d.openOrders.filter((po) => po.expectedDate > (d.risk.projectedStockoutDate ?? ""))
-    : [];
-  if (late.length > 0) {
-    const first = late[0];
-    const days = Math.round((Date.parse(first.expectedDate) - Date.parse(d.risk.projectedStockoutDate ?? first.expectedDate)) / 86_400_000);
-    const what = first.poId.startsWith("SH-") ? "A truck from the hub" : "A supplier delivery";
-    return `${what} is already on the way: ${first.poId}, ${fmt.int(first.orderQty)} units, landing ${fmt.date(first.expectedDate)}, ${days} day${days === 1 ? "" : "s"} after it runs out. It covers the quantity needed, so the optimizer planned no extra truck.`;
-  }
-  if (d.risk.riskLevel === "LOW") return "Stock covers the forecast, so nothing needs to be ordered.";
-  if (d.risk.riskLevel === "HIGH")
-    return "No truck could be planned: its hub and the hubs near it have no stock of this product to spare above their own safety stock. It stays High until the hub's next supplier delivery.";
-  return "Nothing is waiting for this product here. Run optimization to get a truck suggestion.";
 }

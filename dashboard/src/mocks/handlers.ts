@@ -1,12 +1,14 @@
 import { http, HttpResponse, type JsonBodyType } from "msw";
-import type { Decision, OrderStatus, Recommendation, RecommendationStatus, Role, Summary, Warehouse } from "../api/types";
+import type { Decision, OptimizationRun, OrderStatus, Recommendation, RecommendationStatus, Role, Summary, Warehouse } from "../api/types";
 import { FEED_COLUMNS, parseCsv } from "../pages/feedCsv";
 import { AS_OF, DEMO_USERS, addDays, arrivalIfApprovedToday, EVALUATION_ROWS, PRODUCTS, WAREHOUSES, freshState, openOrdersFor, seriesFor, type MockState } from "./data";
 
 let state: MockState = freshState();
+const optimizationRuns = new Map<string, OptimizationRun>();
 
 export function resetMockState() {
   state = freshState();
+  optimizationRuns.clear();
 }
 
 const API = "*/api/v1";
@@ -386,9 +388,21 @@ export const handlers = [
       overstocked: state.risks.filter((r) => r.overstocked).length, reorders: state.recommendations.filter((r) => r.kind === "REORDER").length,
       transfers: state.recommendations.filter((r) => r.kind === "TRANSFER").length, superseded,
     };
-    state.jobs.unshift({ kind: "OPTIMIZATION", id: runId, status: "SUCCEEDED", detail: `as of ${AS_OF} high=${summary.high} reorders=${summary.reorders} transfers=${summary.transfers} by ${user.username}`, startedAt: new Date().toISOString(), finishedAt: new Date().toISOString() });
+    const now = new Date().toISOString();
+    state.jobs.unshift({ kind: "OPTIMIZATION", id: runId, status: "SUCCEEDED", detail: `as of ${AS_OF} high=${summary.high} reorders=${summary.reorders} transfers=${summary.transfers} by ${user.username}`, startedAt: now, finishedAt: now });
     audit(user, "OPTIMIZATION_RUN", "optimization_run", runId, null, summary);
-    return HttpResponse.json(summary);
+    optimizationRuns.set(runId, { runId, status: "SUCCEEDED", requestedBy: user.username, startedAt: now, finishedAt: now, result: summary, error: null });
+    return HttpResponse.json(
+      { runId, status: "RUNNING", requestedBy: user.username, startedAt: now, finishedAt: null, result: null, error: null },
+      { status: 202, headers: { Location: `/api/v1/optimization-runs/${runId}` } },
+    );
+  })),
+
+  http.get(`${API}/optimization-runs/:runId`, secured("any", ({ request, params }) => {
+    const run = optimizationRuns.get(params.runId);
+    return run
+      ? HttpResponse.json(run)
+      : problem(404, "Not Found", `optimization run ${params.runId} was not found`, new URL(request.url).pathname);
   })),
 
   http.post(`${API}/forecast-runs`, secured(["PLANNER", "ADMIN"], ({ user }) => {

@@ -195,7 +195,7 @@ public class PlatformReadService {
             case "urgency" -> "CASE a.risk_level WHEN 'HIGH' THEN 0 WHEN 'MEDIUM' THEN 1 ELSE 2 END,"
                     + " a.projected_stockout_date NULLS LAST";
             case "stockout" -> "a.projected_stockout_date NULLS LAST";
-            case "cover" -> "a.days_of_cover NULLS LAST";
+            case "cover" -> "a.on_hand / NULLIF(a.mean_daily_demand, 0) NULLS LAST";
             case "demand" -> "a.mean_daily_demand DESC";
             case "onHand" -> "a.on_hand";
             case "product" -> "p.product_name";

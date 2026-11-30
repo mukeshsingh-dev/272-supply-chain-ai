@@ -12,19 +12,23 @@ import { Empty, ErrorState, Loading } from "../components/States";
 import { WarehouseSelect } from "../components/WarehouseSelect";
 import { useDebounced } from "../hooks";
 import { RiskDrawer } from "./RiskDrawer";
+import { SHELF_HORIZON_DAYS, shelfDays } from "./stockProjection";
 
 const SIZE = 25;
 
 const SORTS: RiskSort[] = ["urgency", "stockout", "cover", "demand", "onHand", "product", "warehouse"];
 
+
 /** Days of stock left against the supplier lead time: red when it runs out before a reorder could land. */
-export function CoverBar({ risk }: { risk: Pick<Risk, "daysOfCover" | "leadTimeDays"> }) {
+export function CoverBar({ risk }: { risk: Pick<Risk, "onHand" | "meanDailyDemand" | "leadTimeDays"> }) {
   const lead = Math.ceil(risk.leadTimeDays);
-  const cover = risk.daysOfCover;
+  const cover = shelfDays(risk);
   const scale = Math.max(lead * 2, 1);
   const width = cover == null ? 100 : Math.min(100, (cover / scale) * 100);
   const tone = cover == null || cover >= lead * 1.5 ? "low" : cover >= lead ? "medium" : "high";
-  const text = cover == null ? `28+ d left · ${lead} d lead` : `${Math.floor(cover)} d left · ${lead} d lead`;
+  const text = cover == null || cover >= SHELF_HORIZON_DAYS
+    ? `${SHELF_HORIZON_DAYS}+ d left · ${lead} d lead`
+    : `${Math.floor(cover)} d left · ${lead} d lead`;
   return (
     <div className="cover" role="img" aria-label={text}>
       <span className="cover-track">
@@ -102,8 +106,8 @@ export function Risks() {
   return (
     <>
       <PageHead eyebrow="Stockout and overstock risk" title="Risks">
-        Every product at every warehouse. The bar shows days of stock left; the dark tick is the supplier lead time, so a red bar runs
-        out before a reorder could arrive. Click a column to sort.
+        Every product at every warehouse. The bar shows days of stock left on the shelf, not counting stock still on order; the dark
+        tick is the supplier lead time, so a red bar runs out before a reorder could arrive. Click a column to sort.
       </PageHead>
       <div className="panel filters" role="search">
         <label className="field">

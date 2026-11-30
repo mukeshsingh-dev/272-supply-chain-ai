@@ -1,4 +1,4 @@
-import type { OpenOrder, Recommendation } from "../api/types";
+import type { OpenOrder, Recommendation, Risk } from "../api/types";
 
 export interface StockPoint {
   date: string;
@@ -45,4 +45,11 @@ export function demandFrom(forecast: { date: string; yhat: number }[], start: st
   if (forecast.length > 0) return forecast.map((f) => ({ date: f.date, units: f.yhat }));
   const first = Date.parse(`${start.slice(0, 10)}T00:00:00Z`);
   return Array.from({ length: 28 }, (_, i) => ({ date: iso(first + (i + 1) * DAY), units: meanDailyDemand }));
+}
+
+export const SHELF_HORIZON_DAYS = 28;
+
+export function shelfDays(risk: Pick<Risk, "onHand" | "meanDailyDemand">): number | null {
+  if (risk.meanDailyDemand <= 0) return null;
+  return Math.max(0, risk.onHand) / risk.meanDailyDemand;
 }

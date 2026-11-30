@@ -219,8 +219,8 @@ export function RecommendationCard({
                 {multi ? `${lateLines.length} arrive after stockout` : "Arrives after stockout"}
               </span>
             )}
-            {rec.status === "PENDING_REVIEW" && aboveLimit && <span className="chip medium">Needs manager</span>}
-            {rec.status === "PENDING_MANAGER" && <span className="chip medium">Endorsed · needs manager</span>}
+            {rec.status === "PENDING_REVIEW" && aboveLimit && <span className="chip neutral">Over {fmt.money(plannerLimit)}</span>}
+            {rec.status === "PENDING_MANAGER" && <span className="chip medium">Waiting for manager</span>}
             {!open && <span className={`chip ${rec.status === "APPROVED" ? "low" : "neutral"}`}>{fmt.status(rec.status)}</span>}
           </span>
         </div>

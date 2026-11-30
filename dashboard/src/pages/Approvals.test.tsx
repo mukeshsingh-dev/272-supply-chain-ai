@@ -31,7 +31,8 @@ describe("approval inbox role rules", () => {
     const list = await cards();
     const large = list.find((card) => valueOf(card) > 10000)!;
     const small = list.find((card) => valueOf(card) <= 10000)!;
-    expect(within(large).getByText("Needs manager")).toBeInTheDocument();
+    expect(within(large).getByText("Over $10,000")).toBeInTheDocument();
+    expect(within(large).queryByText("Waiting for manager")).not.toBeInTheDocument();
     expect(within(large).getByRole("button", { name: "Endorse for manager" })).toBeEnabled();
     expect(within(small).getByRole("button", { name: "Approve" })).toBeEnabled();
     expect(within(small).queryByLabelText("Quantity")).not.toBeInTheDocument();

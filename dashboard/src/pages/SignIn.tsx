@@ -17,7 +17,7 @@ export function SignIn() {
           </div>
         </div>
         <p className="muted">
-          Forecasts, stockout risk, supplier orders and hub-to-store trucks for 1000+ products across 6 regional hubs and 30 stores.
+          Forecasts, stockout risk, supplier orders and hub-to-store trucks for 10k+ products across 6 regional hubs and 30 stores.
         </p>
         {session.error && (
           <div className="notice error" role="alert">

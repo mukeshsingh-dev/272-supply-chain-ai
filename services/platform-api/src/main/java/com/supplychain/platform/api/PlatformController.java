@@ -236,8 +236,20 @@ public class PlatformController {
 
     @PostMapping("/optimization-runs")
     @PreAuthorize("hasAnyRole('PLANNER', 'ADMIN')")
-    public Map<String, Object> optimize() {
-        return optimizationService.run();
+    public ResponseEntity<Map<String, Object>> optimize() {
+        Map<String, Object> run = optimizationService.start();
+        return ResponseEntity.accepted()
+                .location(URI.create("/api/v1/optimization-runs/" + run.get("runId")))
+                .body(run);
+    }
+
+    @GetMapping("/optimization-runs/{runId}")
+    public Map<String, Object> optimizationRun(@PathVariable String runId) {
+        try {
+            return optimizationService.status(UUID.fromString(runId));
+        } catch (IllegalArgumentException exception) {
+            throw ApiException.badRequest("runId must be a UUID");
+        }
     }
 
     private static final Set<String> FEED_KINDS = Set.of("sales", "inventory");

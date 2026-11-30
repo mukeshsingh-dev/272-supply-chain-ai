@@ -109,7 +109,7 @@ export function Overview() {
       label: "Approvals",
       value: fmt.int(pending),
       note: `waiting · ${fmt.money(s.approvals.pendingValue)}`,
-      status: s.approvals.pendingManager > 0 ? `${fmt.int(s.approvals.pendingManager)} need a manager` : "Nothing for managers",
+      status: `${fmt.int(s.approvals.pendingManager)} waiting for manager`,
       tone: pending > 0 ? "warn" : "ok",
       to: "/approvals",
     },

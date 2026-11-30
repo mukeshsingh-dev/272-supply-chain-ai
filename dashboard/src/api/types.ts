@@ -285,6 +285,16 @@ export interface ModelList {
   total: number;
 }
 
+export interface OptimizationRun {
+  runId: string;
+  status: "RUNNING" | "SUCCEEDED" | "FAILED";
+  requestedBy: string;
+  startedAt: string;
+  finishedAt: string | null;
+  result: OptimizationRunSummary | null;
+  error: string | null;
+}
+
 export interface OptimizationRunSummary {
   runId: string;
   asOfDate: string;

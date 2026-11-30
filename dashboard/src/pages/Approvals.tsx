@@ -24,7 +24,7 @@ const SORTS: { id: InboxSort; label: string }[] = [
 
 const VIEWS = [
   { id: "open", label: "Waiting", status: "PENDING_REVIEW,PENDING_MANAGER" },
-  { id: "manager", label: "Needs manager", status: "PENDING_MANAGER" },
+  { id: "manager", label: "Waiting for manager", status: "PENDING_MANAGER" },
   { id: "decided", label: "Decided", status: "APPROVED,REJECTED" },
 ];
 

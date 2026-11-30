@@ -22,7 +22,16 @@ public class AuditService {
     }
 
     public void record(String action, String entityType, String entityId, Object before, Object after) {
-        Actor actor = Actor.current();
+        record(Actor.current(), currentRequestId(), action, entityType, entityId, before, after);
+    }
+
+    public String currentRequestId() {
+        Object requestId = request.getAttribute(RequestIdFilter.ATTRIBUTE);
+        return requestId == null ? null : requestId.toString();
+    }
+
+    public void record(
+            Actor actor, String requestId, String action, String entityType, String entityId, Object before, Object after) {
         try {
             jdbc.sql("""
                     INSERT INTO app.audit_log
@@ -37,7 +46,7 @@ public class AuditService {
                     .param("entityId", entityId)
                     .param("before", serialize(before))
                     .param("after", serialize(after))
-                    .param("requestId", request.getAttribute(RequestIdFilter.ATTRIBUTE))
+                    .param("requestId", requestId)
                     .update();
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("audit record could not be serialized", exception);

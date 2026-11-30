@@ -1,4 +1,5 @@
-import { get, query, request } from "./client";
+import { ApiError, get, query, request } from "./client";
+import type { Envelope } from "./client";
 import type {
   AuditEntry,
   Decision,
@@ -11,6 +12,7 @@ import type {
   Job,
   Me,
   ModelList,
+  OptimizationRun,
   OptimizationRunSummary,
   Page,
   Recommendation,
@@ -34,6 +36,9 @@ export interface RiskFilters {
   page: number;
   size: number;
 }
+
+const OPTIMIZATION_POLL_MS = 2000;
+const OPTIMIZATION_TIMEOUT_MS = 5 * 60 * 1000;
 
 export type RiskSort = "urgency" | "stockout" | "cover" | "demand" | "onHand" | "product" | "warehouse";
 export type InboxSort = "urgency" | "value" | "stockout";
@@ -103,8 +108,21 @@ export const api = {
       contentType: "text/csv",
       idempotencyKey: crypto.randomUUID(),
     }),
-  runOptimization: () =>
-    request<OptimizationRunSummary>("/optimization-runs", { method: "POST", idempotencyKey: crypto.randomUUID() }),
+  runOptimization: async (): Promise<Envelope<OptimizationRunSummary>> => {
+    let run = (await request<OptimizationRun>("/optimization-runs", { method: "POST", idempotencyKey: crypto.randomUUID() })).data;
+    const deadline = Date.now() + OPTIMIZATION_TIMEOUT_MS;
+    while (run.status === "RUNNING") {
+      if (Date.now() > deadline) {
+        throw new ApiError({ title: "Still running", status: 504, detail: "The optimization is still running. Check Recent jobs on the Admin page." });
+      }
+      await new Promise((resolve) => setTimeout(resolve, OPTIMIZATION_POLL_MS));
+      run = await get<OptimizationRun>(`/optimization-runs/${run.runId}`);
+    }
+    if (run.status === "FAILED" || !run.result) {
+      throw new ApiError({ title: "Optimization failed", status: 500, detail: run.error ?? "The optimization run failed." });
+    }
+    return { data: run.result, etag: null };
+  },
   requestForecast: () => request<ForecastRun>("/forecast-runs", { method: "POST", idempotencyKey: crypto.randomUUID() }),
   jobs: (signal?: AbortSignal) => get<Job[]>("/jobs?limit=40", signal),
   models: (signal?: AbortSignal) => get<ModelList>("/models", signal),

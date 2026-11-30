@@ -37,7 +37,11 @@ Model a two-tier network:
   - If its own hub cannot cover the store in time, a neighboring hub can send
     stock, but only stock above that hub's reorder point.
   - A short hub takes spare stock from another hub only when the truck beats
-    the supplier. Otherwise it reorders from the supplier.
+    the supplier. The app suggests trucks only: supplier buying is left to the
+    normal buying cycle, so no supplier reorders are suggested.
+  - A risk stays High only if a truck is planned for it: a risk that a late
+    delivery already covers, or that no hub can reach with spare stock, drops
+    to Medium, so every High risk comes with a card.
   - Besides urgent cases, each store gets a routine restock: every product
     that would run out before a later truck could land goes on one truck
     from its hub, so a planner approves one multi-product card per store.

@@ -2,6 +2,7 @@ package com.supplychain.platform;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -21,6 +22,7 @@ import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import com.jayway.jsonpath.JsonPath;
 import com.supplychain.platform.service.ForecastClient;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
@@ -789,6 +791,78 @@ class PlatformApiIntegrationTest {
         String after = String.valueOf(audit.get("after"));
         assertFalse(after.contains("S-SECRET"), after);
         assertFalse(after.contains("bad_rows"), after);
+    }
+
+    @Test
+    void optimizationRunsInTheBackgroundAndReportsItsOutcome() throws Exception {
+        UUID forecastRun = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO ml.forecast_run (run_id, status, requested_by, finished_at)
+                VALUES (?, 'SUCCEEDED', 'test', now())
+                """, forecastRun);
+        var planner = jwt().jwt(jwt -> jwt.claim("preferred_username", "pat.planner"))
+                .authorities(new SimpleGrantedAuthority("ROLE_PLANNER"));
+        try {
+            String started = mockMvc.perform(post("/api/v1/optimization-runs")
+                            .with(planner)
+                            .header("Idempotency-Key", "optimization-" + UUID.randomUUID()))
+                    .andExpect(status().isAccepted())
+                    .andExpect(header().exists("Location"))
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString();
+            String runId = JsonPath.read(started, "$.runId");
+            assertEquals("pat.planner", JsonPath.read(started, "$.requestedBy"));
+
+            String state = JsonPath.read(started, "$.status");
+            String run = started;
+            for (int attempt = 0; attempt < 100 && "RUNNING".equals(state); attempt++) {
+                Thread.sleep(100);
+                run = mockMvc.perform(get("/api/v1/optimization-runs/" + runId).with(planner))
+                        .andExpect(status().isOk())
+                        .andReturn()
+                        .getResponse()
+                        .getContentAsString();
+                state = JsonPath.read(run, "$.status");
+            }
+            assertEquals("FAILED", state);
+            assertEquals("no inventory and demand cells are available for optimization", JsonPath.read(run, "$.error"));
+            assertNotNull(JsonPath.read(run, "$.finishedAt"));
+        } finally {
+            jdbc.update("DELETE FROM ml.forecast_run WHERE run_id = ?", forecastRun);
+        }
+    }
+
+    @Test
+    void onlyOneOptimizationRunsAtATime() throws Exception {
+        UUID forecastRun = UUID.randomUUID();
+        UUID running = UUID.randomUUID();
+        jdbc.update("""
+                INSERT INTO ml.forecast_run (run_id, status, requested_by, finished_at)
+                VALUES (?, 'SUCCEEDED', 'test', now())
+                """, forecastRun);
+        jdbc.update("""
+                INSERT INTO app.optimization_run (run_id, status, requested_by, finished_at)
+                VALUES (?, 'RUNNING', 'test', NULL)
+                """, running);
+        try {
+            mockMvc.perform(post("/api/v1/optimization-runs")
+                            .with(jwt().authorities(new SimpleGrantedAuthority("ROLE_ADMIN")))
+                            .header("Idempotency-Key", "optimization-" + UUID.randomUUID()))
+                    .andExpect(status().isConflict());
+        } finally {
+            jdbc.update("DELETE FROM app.optimization_run WHERE run_id = ?", running);
+            jdbc.update("DELETE FROM ml.forecast_run WHERE run_id = ?", forecastRun);
+        }
+    }
+
+    @Test
+    void optimizationRunLookupRejectsUnknownAndMalformedIds() throws Exception {
+        var viewer = jwt().authorities(new SimpleGrantedAuthority("ROLE_VIEWER"));
+        mockMvc.perform(get("/api/v1/optimization-runs/" + UUID.randomUUID()).with(viewer))
+                .andExpect(status().isNotFound());
+        mockMvc.perform(get("/api/v1/optimization-runs/not-a-uuid").with(viewer))
+                .andExpect(status().isBadRequest());
     }
 
     private static Path findMigrations() {
