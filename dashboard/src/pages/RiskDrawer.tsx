@@ -1,8 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
+import { Link } from "react-router-dom";
 import { api } from "../api/endpoints";
 import { fmt } from "../api/format";
 import { RiskChip } from "../components/RiskChip";
+import type { RiskDetail } from "../api/types";
 import { Empty, ErrorState, Loading } from "../components/States";
 import { ForecastChart } from "./ForecastChart";
 import { RecommendationCard } from "./RecommendationCard";
@@ -91,14 +93,15 @@ export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehou
           </div>
           {pending.isLoading && <Loading label="Loading suggestions" />}
           {pending.error && <ErrorState error={pending.error} retry={() => void pending.refetch()} />}
-          {pending.data && cards.length === 0 && (
-            <p className="muted" style={{ margin: 0 }}>
-              Nothing is waiting for this product here. Run optimization to get a reorder or transfer suggestion.
-            </p>
-          )}
+          {pending.data && cards.length === 0 && <p className="muted" style={{ margin: 0 }}>{noActionReason(d)}</p>}
           <div className="rec-list">
             {cards.map((lines) => (
-              <RecommendationCard key={`${lines[0].recommendationId}-${lines[0].version}`} rec={lines[0]} lines={lines} plannerLimit={limit} />
+              <div key={`${lines[0].recommendationId}-${lines[0].version}`} style={{ display: "grid", gap: 6 }}>
+                <Link to={`/approvals?warehouseId=${encodeURIComponent(warehouseId)}`} onClick={onClose}>
+                  Open this truck in Approvals →
+                </Link>
+                <RecommendationCard rec={lines[0]} lines={lines} plannerLimit={limit} />
+              </div>
             ))}
           </div>
         </section>
@@ -149,7 +152,6 @@ export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehou
                 <div><dt>Shelf life</dt><dd>{d.product.shelfLifeDays ? `${d.product.shelfLifeDays} days` : "none"}</dd></div>
               </dl>
             </section>
-
             <section className="panel">
               <h3 style={{ marginBottom: 10 }}>Open purchase orders</h3>
               {d.openOrders.length === 0 ? (
@@ -176,35 +178,27 @@ export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehou
                 </div>
               )}
             </section>
-
-            <section className="panel">
-              <h3 style={{ marginBottom: 10 }}>Same product at the hubs and other stores</h3>
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr><th>Location</th><th>Risk</th><th className="num">On hand</th><th className="num">Cover</th></tr>
-                  </thead>
-                  <tbody>
-                    {d.otherWarehouses.map((w) => (
-                      <tr key={w.warehouseId}>
-                        <td className="mono">{w.warehouseId}</td>
-                        <td>
-                          <span className="btn-row" style={{ gap: 4 }}>
-                            <RiskChip level={w.riskLevel} />
-                            {w.overstocked && <span className="chip over">Overstock</span>}
-                          </span>
-                        </td>
-                        <td className="num">{fmt.int(w.onHand)}</td>
-                        <td className="num">{w.daysOfCover == null ? "—" : `${w.daysOfCover} d`}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
           </>
         )}
       </aside>
     </>
   );
+}
+
+/** Why there is no card: a delivery already on the way covers the quantity, or the product is not at risk. */
+function noActionReason(d: RiskDetail | undefined): string {
+  if (!d) return "Nothing is waiting for this product here.";
+  const late = d.risk.projectedStockoutDate
+    ? d.openOrders.filter((po) => po.expectedDate > (d.risk.projectedStockoutDate ?? ""))
+    : [];
+  if (late.length > 0) {
+    const first = late[0];
+    const days = Math.round((Date.parse(first.expectedDate) - Date.parse(d.risk.projectedStockoutDate ?? first.expectedDate)) / 86_400_000);
+    const what = first.poId.startsWith("SH-") ? "A truck from the hub" : "A supplier delivery";
+    return `${what} is already on the way: ${first.poId}, ${fmt.int(first.orderQty)} units, landing ${fmt.date(first.expectedDate)}, ${days} day${days === 1 ? "" : "s"} after it runs out. It covers the quantity needed, so the optimizer planned no extra truck.`;
+  }
+  if (d.risk.riskLevel === "LOW") return "Stock covers the forecast, so nothing needs to be ordered.";
+  if (d.risk.riskLevel === "HIGH")
+    return "No truck could be planned: its hub and the hubs near it have no stock of this product to spare above their own safety stock. It stays High until the hub's next supplier delivery.";
+  return "Nothing is waiting for this product here. Run optimization to get a truck suggestion.";
 }

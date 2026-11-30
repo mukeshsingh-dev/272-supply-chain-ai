@@ -5,7 +5,7 @@ const live = !!process.env.E2E_BASE_URL;
 async function signIn(page: Page, username: string) {
   await page.goto("/");
   if (live) {
-    await page.getByLabel("User", { exact: true }).selectOption(username);
+    await page.locator("#signin-user").selectOption(username);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.locator("#username").fill(username);
     await page.locator("#password").fill(process.env.DEMO_USER_PASSWORD ?? "");

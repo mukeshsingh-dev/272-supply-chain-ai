@@ -67,6 +67,8 @@ export function Risks() {
   const category = params.get("category") ?? "";
   const page = Number(params.get("page") ?? 0);
   const selectedSku = params.get("sku");
+  // The opened row's location is kept apart from the Location filter, so opening a row doesn't change the filter.
+  const selectedAt = params.get("at") ?? warehouseId;
   const sort = SORTS.find((s) => s === params.get("sort")) ?? "urgency";
   const [search, setSearch] = useState(params.get("search") ?? "");
   const debounced = useDebounced(search);
@@ -159,9 +161,9 @@ export function Risks() {
                     className="clickable"
                     tabIndex={0}
                     aria-label={`Open ${r.productName} at ${r.warehouseId}`}
-                    onClick={() => update({ sku: r.sku, warehouseId: r.warehouseId })}
+                    onClick={() => update({ sku: r.sku, at: r.warehouseId })}
                     onKeyDown={(event) => {
-                      if (event.key === "Enter") update({ sku: r.sku, warehouseId: r.warehouseId });
+                      if (event.key === "Enter") update({ sku: r.sku, at: r.warehouseId });
                     }}
                   >
                     <td>
@@ -191,8 +193,8 @@ export function Risks() {
           <Pager page={page} size={SIZE} total={risks.data.total} onPage={(next) => update({ page: String(next) })} />
         </>
       )}
-      {selectedSku && warehouseId && (
-        <RiskDrawer sku={selectedSku} warehouseId={warehouseId} onClose={() => update({ sku: null })} />
+      {selectedSku && selectedAt && (
+        <RiskDrawer sku={selectedSku} warehouseId={selectedAt} onClose={() => update({ sku: null, at: null })} />
       )}
     </>
   );

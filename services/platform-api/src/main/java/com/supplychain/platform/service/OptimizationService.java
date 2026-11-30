@@ -365,7 +365,7 @@ public class OptimizationService {
                     cell.warehouseId(),
                     cell.latitude(),
                     cell.longitude(),
-                    truckUnits(target),
+                    assessment.recommendedQuantity(),
                     truckMustBeat(cell),
                     freightRate,
                     hubSources(bySku, cell, promised),
@@ -418,21 +418,43 @@ public class OptimizationService {
             }
         }
         result.addAll(routineStoreRestocks(runId, cells, bySku, promised, targets, freightRate, dispatchDate));
-        return consolidateShipments(result);
+        return consolidateShipments(topUpStoreTrucks(result, cells, promised));
     }
 
     /** Most products on one routine store truck: the ones that run out soonest. */
     private static final int ROUTINE_LINES_PER_TRUCK = 8;
 
     /**
-     * A store truck carries twice the risk engine's top-up, so the store is covered for about two review
-     * periods and each card is a fuller truck. The hub can still only send what it has spare.
+     * A store truck carries up to twice the risk engine's top-up, so the store is covered for about two review
+     * periods and each card is a fuller truck. Every store first gets its normal amount; the extra comes only
+     * from what the hub still has spare afterwards, so doubling one store never leaves another short.
      */
     private static final int STORE_TRUCK_MULTIPLIER = 2;
 
-    private static int truckUnits(EvaluatedCell target) {
-        int units = target.assessment().recommendedQuantity();
-        return target.cell().isHub() ? units : units * STORE_TRUCK_MULTIPLIER;
+    private static List<NewRecommendation> topUpStoreTrucks(
+            List<NewRecommendation> lines, Map<CellKey, EvaluatedCell> cells, Map<CellKey, Integer> promised) {
+        List<NewRecommendation> result = new ArrayList<>(lines.size());
+        for (NewRecommendation line : lines) {
+            EvaluatedCell target = cells.get(new CellKey(line.sku(), line.warehouseId()));
+            CellKey sourceKey = line.sourceWarehouseId() == null ? null : new CellKey(line.sku(), line.sourceWarehouseId());
+            EvaluatedCell source = sourceKey == null ? null : cells.get(sourceKey);
+            if (!"TRANSFER".equals(line.kind()) || target == null || target.cell().isHub() || source == null) {
+                result.add(line);
+                continue;
+            }
+            int left = spareFor(source, target.cell()) - promised.getOrDefault(sourceKey, 0);
+            int extra = Math.min(line.quantity() * (STORE_TRUCK_MULTIPLIER - 1), Math.max(0, left));
+            if (extra <= 0) {
+                result.add(line);
+                continue;
+            }
+            promised.merge(sourceKey, extra, Integer::sum);
+            result.add(new NewRecommendation(line.id(), line.runId(), line.kind(), line.sku(), line.warehouseId(),
+                    line.sourceWarehouseId(), line.supplierId(), line.quantity() + extra, line.unitCost(),
+                    line.freightCost(), line.distanceMiles(), line.leadDays(), line.expectedArrival(),
+                    line.riskLevel(), line.reason(), line.shipmentId()));
+        }
+        return result;
     }
 
     /**
@@ -482,7 +504,7 @@ public class OptimizationService {
             }
             CellKey hubKey = new CellKey(cell.sku(), cell.hubId());
             int spare = spareFor(hub, cell) - promised.getOrDefault(hubKey, 0);
-            int quantity = Math.min(truckUnits(target), spare);
+            int quantity = Math.min(target.assessment().recommendedQuantity(), spare);
             if (quantity <= 0) {
                 continue;
             }
@@ -705,6 +727,23 @@ public class OptimizationService {
         return Math.toIntExact(java.time.temporal.ChronoUnit.DAYS.between(dispatchDate, stockout));
     }
 
+    /**
+     * Whether the optimizer can suggest something to approve: a hub can reorder from its supplier, and a store
+     * needs a hub (its own or a neighbor) with stock to spare, whenever the truck lands.
+     */
+    private static boolean actionable(EvaluatedCell target, Map<String, List<EvaluatedCell>> bySku, double freightRate) {
+        int quantity = target.assessment().recommendedQuantity();
+        if (quantity <= 0) {
+            return false;
+        }
+        if (target.cell().isHub()) {
+            return true;
+        }
+        Cell cell = target.cell();
+        return !TransferPlanner.plan(cell.warehouseId(), cell.latitude(), cell.longitude(), quantity,
+                truckMustBeat(cell), freightRate, hubSources(bySku, cell, Map.of()), null).isEmpty();
+    }
+
     /** Whether a truck from some hub with spare stock can land before this product runs out. */
     private static boolean reachableInTime(
             EvaluatedCell target, Map<String, List<EvaluatedCell>> bySku, LocalDate dispatchDate, double freightRate) {
@@ -739,15 +778,21 @@ public class OptimizationService {
         Map<String, List<EvaluatedCell>> bySku = evaluated.values().stream()
                 .collect(java.util.stream.Collectors.groupingBy(value -> value.cell().sku()));
         Map<CellKey, Boolean> reachable = new java.util.HashMap<>();
+        Map<CellKey, Boolean> actionable = new java.util.HashMap<>();
         evaluated.forEach((key, value) -> {
             if ("HIGH".equals(value.assessment().riskLevel())) {
                 reachable.put(key, reachableInTime(value, bySku, dispatchDate, freightRate));
+                actionable.put(key, actionable(value, bySku, freightRate));
             }
         });
         List<Map.Entry<CellKey, EvaluatedCell>> ranked = evaluated.entrySet().stream()
                 .filter(entry -> "HIGH".equals(entry.getValue().assessment().riskLevel()))
                 .sorted(Comparator
-                        .comparing((Map.Entry<CellKey, EvaluatedCell> entry) -> !reachable.get(entry.getKey()))
+                        // Risks with nothing to approve go last: a delivery already on the way covers the
+                        // quantity (it just lands late), or no hub has stock to spare. The list fills with
+                        // risks that come with a card first.
+                        .comparing((Map.Entry<CellKey, EvaluatedCell> entry) -> !actionable.get(entry.getKey()))
+                        .thenComparing(entry -> !reachable.get(entry.getKey()))
                         // A store's shelf is where a customer finds it empty, so stores come before hubs.
                         .thenComparing(entry -> entry.getValue().cell().isHub())
                         .thenComparing(entry -> entry.getValue().assessment().projectedStockoutDate(),
