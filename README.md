@@ -103,7 +103,7 @@ The test database needs the migrations once: `docker compose run --rm -e FLYWAY_
 
 The P4 service is Java 21 / Spring Boot 4 in `services/platform-api`. It is a stateless OAuth2 resource server; Keycloak imports the `supplychain` realm under `/auth`, with `VIEWER`, `PLANNER`, `SUPPLY_MANAGER` and `ADMIN` roles. The dashboard client uses PKCE S256 and tokens include the `platform-api` audience. Demo users and the confidential `smoke-test` client are provisioned from environment variables at Keycloak startup.
 
-Set `API_DB_PASSWORD`, `KEYCLOAK_DB_PASSWORD`, `KEYCLOAK_ADMIN_PASSWORD`, `DEMO_USER_PASSWORD` (at least 12 characters with an uppercase letter and a digit), `SMOKE_CLIENT_SECRET`, and `FORECAST_SERVICE_TOKEN` in the local `.env`, then run:
+Set `API_DB_PASSWORD`, `KEYCLOAK_DB_PASSWORD`, `KEYCLOAK_ADMIN_PASSWORD`, `DEMO_USER_PASSWORD` (at least 8 characters with a digit; the demo uses `admin321`), `SMOKE_CLIENT_SECRET`, and `FORECAST_SERVICE_TOKEN` in the local `.env`, then run:
 
 ```bash
 docker compose up -d --build platform-api keycloak

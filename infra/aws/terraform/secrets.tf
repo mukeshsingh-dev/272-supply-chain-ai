@@ -20,7 +20,7 @@ resource "random_password" "app" {
   special  = false
 }
 
-# Keycloak requires an uppercase letter and a digit in the demo password.
+# Used when var.demo_user_password is empty. Keycloak requires a digit.
 resource "random_password" "demo_user" {
   length      = 16
   special     = false
@@ -44,7 +44,7 @@ locals {
     API_DB_PASSWORD          = random_password.app["api_db"].result
     KEYCLOAK_DB_PASSWORD     = random_password.app["keycloak_db"].result
     KEYCLOAK_ADMIN_PASSWORD  = random_password.app["keycloak_admin"].result
-    DEMO_USER_PASSWORD       = random_password.demo_user.result
+    DEMO_USER_PASSWORD       = var.demo_user_password != "" ? var.demo_user_password : random_password.demo_user.result
     SMOKE_CLIENT_SECRET      = random_password.app["smoke_client"].result
     GRAFANA_ADMIN_PASSWORD   = var.grafana_admin_password != "" ? var.grafana_admin_password : random_password.app["grafana_admin"].result
     FORECAST_SERVICE_TOKEN   = random_password.app["forecast_token"].result

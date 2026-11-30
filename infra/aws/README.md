@@ -57,7 +57,7 @@ infra/aws/scripts/post-deploy.sh   # activates the model, runs a forecast and an
 4. `terraform apply -var services_enabled=true`: starts one task per service.
 5. `run-task.sh load-data` (about 15 minutes) and `run-task.sh train` (about 3 minutes).
 
-The URL is `terraform -chdir=infra/aws/terraform output -raw public_url`. To get the demo users' password (`vic.viewer`, `pat.planner`, `max.manager`, `ada.admin`):
+The URL is `terraform -chdir=infra/aws/terraform output -raw public_url`. The demo users (`vic.viewer`, `pat.planner`, `max.manager`, `ada.admin`) share one password: `demo_user_password` in `terraform.tfvars` if set, otherwise a random one. To read it:
 
 ```bash
 aws secretsmanager get-secret-value \

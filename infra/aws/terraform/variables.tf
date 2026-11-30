@@ -47,6 +47,13 @@ variable "grafana_admin_password" {
   sensitive   = true
 }
 
+variable "demo_user_password" {
+  description = "Fixed password for the four demo users (at least 8 characters with a digit). Leave empty to generate a random one. The dashboard is public, so a weak value lets anyone sign in."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
 variable "monthly_budget_usd" {
   description = "Monthly cost that triggers budget alerts (at 50, 80 and 100 percent)."
   type        = number

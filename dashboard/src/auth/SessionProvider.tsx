@@ -95,8 +95,9 @@ function OidcBridge({ children }: { children: ReactNode }) {
     void auth.signinRedirect();
   });
   const me = useMe(token);
-  const signIn = useCallback(() => {
-    void auth.signinRedirect();
+  // login_hint fills the username on the Keycloak login page.
+  const signIn = useCallback((username?: string) => {
+    void auth.signinRedirect(username ? { login_hint: username } : undefined);
   }, [auth]);
   const signOut = useCallback(() => {
     client.clear();

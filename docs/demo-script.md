@@ -17,7 +17,7 @@ A 7 to 8 minute walkthrough of the full flow: data in, forecast, risk, recommend
    - `DEMO_URL/grafana/` (signed in as `admin`)
    - `DEMO_URL/swagger-ui.html`
 5. Use a private window for the second user, so the two sessions don't share cookies.
-6. All four demo users sign in with the same password, `DEMO_USER_PASSWORD`. Locally it is in `.env`; on AWS, read it from Secrets Manager:
+6. All four demo users sign in with the same password, `admin321` (shown on the sign-in page). Pick the user in the sign-in page's dropdown; Keycloak's login form opens with that username filled in. The password comes from `DEMO_USER_PASSWORD`: locally in `.env`; on AWS, `demo_user_password` in `terraform.tfvars`, stored in Secrets Manager:
 
    ```bash
    aws secretsmanager get-secret-value --region us-east-2 --secret-id supplychain-ai/app \

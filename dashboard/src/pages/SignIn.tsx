@@ -1,9 +1,11 @@
-import { DEMO_USERS } from "../auth/demoUsers";
+import { useState } from "react";
+import { DEMO_PASSWORD, DEMO_USERS } from "../auth/demoUsers";
 import { useSession } from "../auth/session";
 import { fmt } from "../api/format";
 
 export function SignIn() {
   const session = useSession();
+  const [username, setUsername] = useState("ada.admin");
   return (
     <main className="signin">
       <div className="signin-card">
@@ -23,9 +25,30 @@ export function SignIn() {
           </div>
         )}
         {session.mode === "oidc" ? (
-          <button type="button" className="btn primary" onClick={() => session.signIn()}>
-            Sign in with company SSO
-          </button>
+          <form
+            className="user-pick"
+            onSubmit={(event) => {
+              event.preventDefault();
+              session.signIn(username);
+            }}
+          >
+            <label className="field">
+              <span>Demo user</span>
+              <select id="signin-user" className="input" value={username} onChange={(e) => setUsername(e.target.value)}>
+                {DEMO_USERS.map((user) => (
+                  <option key={user.username} value={user.username}>
+                    {user.username} · {user.roles.map(fmt.status).join(", ")}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p className="muted">
+              Password for every demo user: <strong className="mono">{DEMO_PASSWORD}</strong>
+            </p>
+            <button type="submit" className="btn primary">
+              Sign in
+            </button>
+          </form>
         ) : (
           <div className="user-pick">
             <div className="eyebrow">Demo mode · choose a user</div>
