@@ -9,24 +9,49 @@ import { RiskChip } from "../components/RiskChip";
 import { ErrorState, Loading } from "../components/States";
 import { useToast } from "../components/toastContext";
 
-function Compare({ label, model, baseline }: { label: string; model: number; baseline: number }) {
-  const max = Math.max(model, baseline, 0.0001);
+interface Step {
+  label: string;
+  value: string;
+  note: string;
+  status: string;
+  tone: "ok" | "warn" | "bad" | "neutral";
+  /** A page in this app, or an absolute path outside it (Grafana) when it starts with /grafana. */
+  to: string;
+}
+
+function StepBody({ step, index }: { step: Step; index: number }) {
   return (
-    <div style={{ display: "grid", gap: 6 }}>
-      <div className="kpi-label">{label}</div>
-      {[
-        ["XGBoost", model, "var(--accent)"],
-        ["Seasonal naive", baseline, "var(--muted)"],
-      ].map(([name, value, color]) => (
-        <div key={name as string} style={{ display: "grid", gridTemplateColumns: "110px 1fr 56px", gap: 8, alignItems: "center" }}>
-          <span className="muted">{name}</span>
-          <span style={{ height: 8, borderRadius: 4, background: "var(--line)", overflow: "hidden" }}>
-            <span style={{ display: "block", height: "100%", width: `${((value as number) / max) * 100}%`, background: color as string }} />
-          </span>
-          <span className="num" style={{ textAlign: "right" }}>{fmt.pct(value as number)}</span>
-        </div>
-      ))}
-    </div>
+    <>
+      <span className="kpi-label">
+        {index + 1} · {step.label}
+      </span>
+      <span className={`flow-value ${step.tone}`}>{step.value}</span>
+      <span className="flow-note">{step.note}</span>
+      <span className={`flow-status ${step.tone}`}>{step.status}</span>
+    </>
+  );
+}
+
+/** The whole pipeline on one line: feeds → quality → forecast → risk → approvals → orders. */
+function FlowStrip({ steps }: { steps: Step[] }) {
+  return (
+    <nav className="panel flow" aria-label="Pipeline">
+      <ol>
+        {steps.map((step, index) => (
+          <li key={step.label} data-tone={step.tone}>
+            {step.to.startsWith("/grafana") ? (
+              <a href={step.to} className="flow-step" target="_blank" rel="noreferrer">
+                <StepBody step={step} index={index} />
+              </a>
+            ) : (
+              <Link to={step.to} className="flow-step">
+                <StepBody step={step} index={index} />
+              </Link>
+            )}
+          </li>
+        ))}
+      </ol>
+    </nav>
   );
 }
 
@@ -53,6 +78,50 @@ export function Overview() {
   const s = summary.data;
   const pending = s.approvals.pendingReview + s.approvals.pendingManager;
   const quarantineShare = s.data.rowsLoaded + s.data.rowsQuarantined > 0 ? s.data.rowsQuarantined / (s.data.rowsLoaded + s.data.rowsQuarantined) : 0;
+  const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+  const orders = s.orders.transferOrders;
+  const steps: Step[] = [
+    {
+      label: "Feeds",
+      value: compact.format(s.data.rowsLoaded),
+      note: "rows loaded from ERP feeds",
+      status: s.data.latestFeed ? `Latest ${fmt.date(s.data.latestFeed)}` : "No feed yet",
+      tone: s.data.rowsLoaded > 0 ? "ok" : "bad",
+      to: "/grafana/",
+    },
+    {
+      label: "Quality",
+      value: compact.format(s.data.rowsQuarantined),
+      note: `rows quarantined (${fmt.pct(quarantineShare, 1)})`,
+      status: quarantineShare < 0.02 ? "Within limit" : "Check the feed",
+      tone: quarantineShare < 0.02 ? "ok" : "warn",
+      to: "/grafana/",
+    },
+    {
+      label: "Risk",
+      value: fmt.int(s.optimization?.high),
+      note: `high risk · ${fmt.int(s.optimization?.medium)} medium`,
+      status: s.optimization ? `As of ${fmt.date(s.optimization.asOfDate)}` : "Run optimization",
+      tone: (s.optimization?.high ?? 0) > 0 ? "bad" : "ok",
+      to: "/risks?level=HIGH",
+    },
+    {
+      label: "Approvals",
+      value: fmt.int(pending),
+      note: `waiting · ${fmt.money(s.approvals.pendingValue)}`,
+      status: `${fmt.int(s.approvals.pendingManager)} waiting for manager`,
+      tone: pending > 0 ? "warn" : "ok",
+      to: "/approvals",
+    },
+    {
+      label: "Truck orders",
+      value: fmt.int(orders),
+      note: `approved trucks · ${fmt.money(s.orders.value)}`,
+      status: "Track: not started, on the way, arrived",
+      tone: "neutral",
+      to: "/orders",
+    },
+  ];
 
   return (
     <>
@@ -70,80 +139,7 @@ export function Overview() {
         Where stock will run out, what to reorder or move, and what is waiting for a decision.
       </PageHead>
 
-      <section className="grid kpis" aria-label="Headline numbers">
-        <Link to="/risks?level=HIGH" className="panel kpi high" style={{ textDecoration: "none", color: "inherit" }}>
-          <span className="kpi-label">High risk</span>
-          <span className="kpi-value">{fmt.int(s.optimization?.high)}</span>
-          <span className="kpi-note">stock runs out before the supplier can deliver</span>
-        </Link>
-        <Link to="/risks?level=MEDIUM" className="panel kpi medium" style={{ textDecoration: "none", color: "inherit" }}>
-          <span className="kpi-label">Medium risk</span>
-          <span className="kpi-value">{fmt.int(s.optimization?.medium)}</span>
-          <span className="kpi-note">within the safety buffer</span>
-        </Link>
-        <Link to="/approvals" className="panel kpi accent" style={{ textDecoration: "none", color: "inherit" }}>
-          <span className="kpi-label">Waiting for approval</span>
-          <span className="kpi-value">{fmt.int(pending)}</span>
-          <span className="kpi-note">
-            {fmt.money(s.approvals.pendingValue)} · {fmt.int(s.approvals.pendingManager)} need a manager
-          </span>
-        </Link>
-        <Link to="/orders" className="panel kpi" style={{ textDecoration: "none", color: "inherit" }}>
-          <span className="kpi-label">Draft orders</span>
-          <span className="kpi-value">{fmt.int(s.orders.purchaseOrders + s.orders.transferOrders)}</span>
-          <span className="kpi-note">
-            {fmt.int(s.orders.purchaseOrders)} purchase · {fmt.int(s.orders.transferOrders)} transfer · {fmt.money(s.orders.value)}
-          </span>
-        </Link>
-      </section>
-
-      <section className="grid two">
-        <div className="panel">
-          <div className="panel-head">
-            <h2>Demand forecast</h2>
-            <span className="chip accent mono">{s.model?.modelVersion ?? "no active model"}</span>
-          </div>
-          {s.model ? (
-            <div style={{ display: "grid", gap: 12 }}>
-              <Compare label="Weekly error (WAPE), last 6 months" model={s.model.weeklyWape} baseline={s.model.baselineWeeklyWape} />
-              <p className="muted">
-                Lower is better. The quality gate needs weekly WAPE under 25% and below the baseline before a model can go live.
-              </p>
-            </div>
-          ) : (
-            <p className="muted">No model has passed the quality gate yet.</p>
-          )}
-        </div>
-
-        <div className="panel">
-          <div className="panel-head">
-            <h2>Data quality</h2>
-            <span className="chip neutral">latest feed {fmt.date(s.data.latestFeed)}</span>
-          </div>
-          <div className="dl">
-            <div>
-              <dt>Rows loaded</dt>
-              <dd className="num">{fmt.int(s.data.rowsLoaded)}</dd>
-            </div>
-            <div>
-              <dt>Rows quarantined</dt>
-              <dd className="num">{fmt.int(s.data.rowsQuarantined)}</dd>
-            </div>
-            <div>
-              <dt>Quarantine share</dt>
-              <dd className="num">{fmt.pct(quarantineShare, 2)}</dd>
-            </div>
-            <div>
-              <dt>Forecast service</dt>
-              <dd>
-                <span className={`chip ${s.forecastServiceCircuit === "CLOSED" ? "low" : "high"}`}>
-                  {s.forecastServiceCircuit === "CLOSED" ? "Healthy" : `Circuit ${s.forecastServiceCircuit.toLowerCase()}`}
-                </span>
-              </dd>
-            </div>
-          </div>
-        </div>
-      </section>
+      <FlowStrip steps={steps} />
 
       <section className="panel">
         <div className="panel-head">
@@ -158,7 +154,7 @@ export function Overview() {
               <thead>
                 <tr>
                   <th>Product</th>
-                  <th>Warehouse</th>
+                  <th>Location</th>
                   <th>Risk</th>
                   <th className="num">On hand</th>
                   <th>Stockout</th>

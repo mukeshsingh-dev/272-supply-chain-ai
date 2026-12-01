@@ -5,7 +5,8 @@ const live = !!process.env.E2E_BASE_URL;
 async function signIn(page: Page, username: string) {
   await page.goto("/");
   if (live) {
-    await page.getByRole("button", { name: "Sign in with company SSO" }).click();
+    await page.locator("#signin-user").selectOption(username);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await page.locator("#username").fill(username);
     await page.locator("#password").fill(process.env.DEMO_USER_PASSWORD ?? "");
     await page.locator("#kc-login").click();
@@ -16,10 +17,11 @@ async function signIn(page: Page, username: string) {
 }
 
 // The inbox lists the riskiest and most expensive items first, so with live data the
-// orders a planner can approve on their own (under the limit) may be a few pages in.
+// trucks a planner can approve on their own (under the limit) may be a few pages in.
+// Only trucks: the Orders page lists truck (transfer) orders.
 async function findApprovableCard(page: Page, maxPages = 40) {
   const approvable = page
-    .getByRole("article")
+    .locator('article[aria-label^="Truck "]')
     .filter({ has: page.getByRole("button", { name: "Approve", exact: true }) })
     .first();
   const next = page.getByRole("button", { name: "Next" });
@@ -40,11 +42,11 @@ test("a planner signs in and approves a small order", async ({ page }) => {
   await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: /Approvals/ }).click();
   await expect(page.getByRole("heading", { name: "Approvals" })).toBeVisible();
   const smallOrder = await findApprovableCard(page);
-  await smallOrder.getByLabel(/Comment/).fill("Approved in smoke test");
   await smallOrder.getByRole("button", { name: "Approve", exact: true }).click();
-  await expect(page.getByText(/Approved\. Draft order D[PT]O-\d{6} created\./)).toBeVisible();
+  await expect(page.getByText(/Approved\. Draft order DTO-\d{6} created\./)).toBeVisible();
   await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Orders" }).click();
-  await expect(page.getByRole("cell", { name: /D[PT]O-\d{6}/ }).first()).toBeVisible();
+  await expect(page.getByRole("cell", { name: /DTO-\d{6}/ }).first()).toBeVisible();
+  await expect(page.getByText("Not started", { exact: true }).first()).toBeVisible();
 });
 
 test("a viewer does not see admin or audit pages", async ({ page }) => {

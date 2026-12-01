@@ -7,6 +7,7 @@ import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
@@ -25,6 +26,8 @@ public class ForecastClient {
     private static final ParameterizedTypeReference<Map<String, Object>> MAP_TYPE = new ParameterizedTypeReference<>() {};
 
     private final RestClient restClient;
+    // Checking and loading an uploaded feed takes longer than the other calls.
+    private final RestClient uploadClient;
     private final CircuitBreaker circuitBreaker;
     private final String serviceToken;
     private final JdbcClient jdbc;
@@ -36,11 +39,16 @@ public class ForecastClient {
             @Value("${platform.forecast.base-url}") String baseUrl,
             @Value("${platform.forecast.service-token}") String serviceToken,
             @Value("${platform.forecast.connect-timeout:2s}") Duration connectTimeout,
-            @Value("${platform.forecast.read-timeout:5s}") Duration readTimeout) {
+            @Value("${platform.forecast.read-timeout:5s}") Duration readTimeout,
+            @Value("${platform.forecast.upload-read-timeout:30s}") Duration uploadReadTimeout) {
         SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
         requestFactory.setConnectTimeout(connectTimeout);
         requestFactory.setReadTimeout(readTimeout);
-        this.restClient = builder.baseUrl(baseUrl).requestFactory(requestFactory).build();
+        SimpleClientHttpRequestFactory uploadRequestFactory = new SimpleClientHttpRequestFactory();
+        uploadRequestFactory.setConnectTimeout(connectTimeout);
+        uploadRequestFactory.setReadTimeout(uploadReadTimeout);
+        this.restClient = builder.clone().baseUrl(baseUrl).requestFactory(requestFactory).build();
+        this.uploadClient = builder.clone().baseUrl(baseUrl).requestFactory(uploadRequestFactory).build();
         this.serviceToken = serviceToken;
         this.jdbc = jdbc;
         CircuitBreakerConfig config = CircuitBreakerConfig.custom()
@@ -99,6 +107,22 @@ public class ForecastClient {
                 .body(Map.of("requested_by", requestedBy, "reason", reason))
                 .retrieve()
                 .body(MAP_TYPE));
+    }
+
+    /** Sends one CSV feed to be checked and loaded; the result says what happened to each bad row. */
+    public Map<String, Object> uploadFeed(
+            String kind, LocalDate feedDate, byte[] csv, String requestedBy, String requestId) {
+        Map<String, Object> result = execute(() -> uploadClient.post()
+                .uri("/v1/feeds?kind={kind}&feed_date={date}&requested_by={by}", kind, feedDate, requestedBy)
+                .headers(headers -> addHeaders(headers, requestId))
+                .contentType(new MediaType("text", "csv"))
+                .body(csv)
+                .retrieve()
+                .body(MAP_TYPE));
+        if (result == null) {
+            throw new IllegalStateException("forecast service returned an empty upload response");
+        }
+        return result;
     }
 
     public String circuitState() {

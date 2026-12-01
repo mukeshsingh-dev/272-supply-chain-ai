@@ -31,20 +31,25 @@ describe("approval inbox role rules", () => {
     const list = await cards();
     const large = list.find((card) => valueOf(card) > 10000)!;
     const small = list.find((card) => valueOf(card) <= 10000)!;
-    expect(within(large).getByText("Needs manager")).toBeInTheDocument();
+    expect(within(large).getByText("Over $10,000")).toBeInTheDocument();
+    expect(within(large).queryByText("Waiting for manager")).not.toBeInTheDocument();
     expect(within(large).getByRole("button", { name: "Endorse for manager" })).toBeEnabled();
     expect(within(small).getByRole("button", { name: "Approve" })).toBeEnabled();
     expect(within(small).queryByLabelText("Quantity")).not.toBeInTheDocument();
   });
 
-  it("requires a comment before rejecting", async () => {
+  it("asks for a reason only when rejecting", async () => {
     const user = userEvent.setup();
     renderAs("pat.planner", <Approvals />, "/approvals");
     const [first] = await cards();
-    const reject = within(first).getByRole("button", { name: "Reject" });
-    expect(reject).toBeDisabled();
-    await user.type(within(first).getByLabelText(/Comment/), "donor stock reserved");
-    expect(reject).toBeEnabled();
+    expect(within(first).queryByLabelText(/Why reject/)).not.toBeInTheDocument();
+    await user.click(within(first).getByRole("button", { name: "Reject" }));
+    const confirm = within(first).getByRole("button", { name: "Confirm reject" });
+    expect(confirm).toBeDisabled();
+    await user.type(within(first).getByLabelText(/Why reject/), "donor stock reserved");
+    expect(confirm).toBeEnabled();
+    await user.click(within(first).getByRole("button", { name: "Cancel" }));
+    expect(within(first).queryByLabelText(/Why reject/)).not.toBeInTheDocument();
   });
 
   it("lets a planner approve a small order and reports the draft order", async () => {
@@ -65,5 +70,35 @@ describe("approval inbox role rules", () => {
     await user.type(quantity, "12");
     expect(within(first).getByRole("button", { name: "Approve 12" })).toBeEnabled();
     expect(within(first).getByText(/Override:/)).toBeInTheDocument();
+  });
+
+  it("hides the bulk bar from a viewer", async () => {
+    renderAs("vic.viewer", <Approvals />, "/approvals");
+    await cards();
+    expect(screen.queryByRole("region", { name: "Decide several at once" })).not.toBeInTheDocument();
+  });
+
+  it("lets a planner approve several orders at once", async () => {
+    const user = userEvent.setup();
+    renderAs("pat.planner", <Approvals />, "/approvals");
+    const list = await cards();
+    const small = list.filter((card) => !within(card).queryByRole("table") && valueOf(card) <= 10000).slice(0, 2);
+    for (const card of small) await user.click(within(card).getByRole("checkbox", { name: /^Select (Truck|Reorder)/ }));
+    const bar = screen.getByRole("region", { name: "Decide several at once" });
+    expect(within(bar).getByText("2 selected")).toBeInTheDocument();
+    expect(within(bar).getByRole("button", { name: /^Reject 2$/ })).toBeDisabled();
+    await user.click(within(bar).getByRole("button", { name: "Approve 2" }));
+    await waitFor(() => expect(screen.getByText(/2 orders approved/)).toBeInTheDocument());
+  });
+
+  it("selects every item the user can decide", async () => {
+    const user = userEvent.setup();
+    renderAs("pat.planner", <Approvals />, "/approvals");
+    await cards();
+    const bar = screen.getByRole("region", { name: "Decide several at once" });
+    await user.click(within(bar).getByRole("checkbox"));
+    const selectable = screen.getAllByRole("checkbox", { name: /^Select (Truck|Reorder)/ });
+    expect(selectable.every((box) => (box as HTMLInputElement).checked)).toBe(true);
+    expect(within(bar).getByText(`${selectable.length} selected`)).toBeInTheDocument();
   });
 });

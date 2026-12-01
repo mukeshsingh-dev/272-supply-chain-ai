@@ -1,14 +1,17 @@
+// Audit trail page (supply managers and admins): a paged, filterable, read-only view of
+// app.audit_log, with each entry's before/after JSON snapshots expandable inline.
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { Fragment, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api } from "../api/endpoints";
-import { fmt } from "../api/format";
+import { auditSummary, fmt } from "../api/format";
 import { PageHead } from "../components/PageHead";
 import { Pager } from "../components/Pager";
 import { Empty, ErrorState, Loading } from "../components/States";
 import { useDebounced } from "../hooks";
 
 const SIZE = 25;
+// entity_type values that appear in app.audit_log, offered as the "What changed" filter.
 const ENTITY_TYPES = [
   { id: "recommendation", label: "Recommendations" },
   { id: "setting", label: "Settings" },
@@ -19,6 +22,7 @@ const ENTITY_TYPES = [
   { id: "evaluation", label: "Evaluations" },
 ];
 
+/** Indents a JSON snapshot for display; shows the raw text if it is not valid JSON. */
 function pretty(value: string | null): string {
   if (!value) return "—";
   try {
@@ -28,6 +32,7 @@ function pretty(value: string | null): string {
   }
 }
 
+/** Chip style for an action, reusing the risk colours: rejections high, overrides and config changes medium, approvals low. */
 function tone(action: string): string {
   if (action.includes("REJECT")) return "high";
   if (action.includes("OVERRIDE") || action.includes("SETTING") || action.includes("ACTIVATED")) return "medium";
@@ -35,11 +40,13 @@ function tone(action: string): string {
   return "neutral";
 }
 
+/** The Audit trail page. */
 export function Audit() {
   const [params, setParams] = useSearchParams();
   const entityType = params.get("entityType") ?? "";
   const page = Number(params.get("page") ?? 0);
   const [actor, setActor] = useState(params.get("actor") ?? "");
+  // Wait for typing to pause before querying, rather than sending a request per keystroke.
   const debouncedActor = useDebounced(actor.trim());
   const [expanded, setExpanded] = useState<number | null>(null);
   const audit = useQuery({
@@ -81,7 +88,10 @@ export function Audit() {
             id="audit-actor"
             className="input"
             type="search"
-            placeholder="Username, e.g. max.manager"
+            name="actor"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="Username, e.g. max.manager…"
             value={actor}
             onChange={(e) => {
               setActor(e.target.value);
@@ -120,6 +130,7 @@ export function Audit() {
                       </td>
                       <td>
                         <div>{fmt.status(entry.entityType)}</div>
+                        {auditSummary(entry.after) && <div className="cell-sub">{auditSummary(entry.after)}</div>}
                         <div className="cell-sub mono">{entry.entityId.length > 24 ? `${entry.entityId.slice(0, 8)}…` : entry.entityId}</div>
                       </td>
                       <td>

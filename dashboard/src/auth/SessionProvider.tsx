@@ -1,3 +1,6 @@
+// Provides the signed-in Session to the app. In normal mode it signs in with Keycloak over OIDC
+// (authorization code flow via react-oidc-context); with VITE_USE_MOCKS it uses a fake "mock:<user>"
+// token that the mock API handlers accept. Either way the user's roles come from GET /me.
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { WebStorageStateStore } from "oidc-client-ts";
 import { useCallback, useMemo, useState, type ReactNode } from "react";
@@ -8,6 +11,7 @@ import type { Role } from "../api/types";
 import { config } from "../config";
 import { hasRole, SessionContext, type Session } from "./session";
 
+// sessionStorage keeps the mock user for this tab only; access may throw in private modes, so guard it.
 const MOCK_KEY = "supplychain.mockUser";
 
 function readMockUser(): string | null {
@@ -27,6 +31,7 @@ function writeMockUser(username: string | null) {
   }
 }
 
+/** Loads the current user's profile and roles once per token; skipped until a token exists. */
 function useMe(token: string | null) {
   return useQuery({
     queryKey: ["me", token],
@@ -37,6 +42,7 @@ function useMe(token: string | null) {
   });
 }
 
+/** Combines auth state and the /me query into the Session value the rest of the app reads. */
 function build(
   mode: Session["mode"],
   token: string | null,
@@ -66,6 +72,10 @@ function build(
   };
 }
 
+/**
+ * Mock-mode session: signing in just stores a username. Clearing the query cache on a switch keeps
+ * one user's data from showing for the next.
+ */
 function MockSession({ children }: { children: ReactNode }) {
   const client = useQueryClient();
   const [username, setUsername] = useState<string | null>(readMockUser);
@@ -87,6 +97,7 @@ function MockSession({ children }: { children: ReactNode }) {
   return <SessionContext.Provider value={session}>{children}</SessionContext.Provider>;
 }
 
+/** Adapts react-oidc-context's auth state to Session. A 401 from the API sends the user back to Keycloak. */
 function OidcBridge({ children }: { children: ReactNode }) {
   const auth = useAuth();
   const client = useQueryClient();
@@ -95,8 +106,9 @@ function OidcBridge({ children }: { children: ReactNode }) {
     void auth.signinRedirect();
   });
   const me = useMe(token);
-  const signIn = useCallback(() => {
-    void auth.signinRedirect();
+  // login_hint fills the username on the Keycloak login page.
+  const signIn = useCallback((username?: string) => {
+    void auth.signinRedirect(username ? { login_hint: username } : undefined);
   }, [auth]);
   const signOut = useCallback(() => {
     client.clear();
@@ -110,6 +122,7 @@ function OidcBridge({ children }: { children: ReactNode }) {
   return <SessionContext.Provider value={session}>{children}</SessionContext.Provider>;
 }
 
+/** Chooses mock or Keycloak sign-in from config and provides the Session context. */
 export function SessionProvider({ children }: { children: ReactNode }) {
   if (config.useMocks) return <MockSession>{children}</MockSession>;
   const origin = window.location.origin;
@@ -122,7 +135,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       response_type="code"
       scope="openid profile email"
       automaticSilentRenew
+      // Tokens live in sessionStorage, so they are gone when the tab closes.
       userStore={new WebStorageStateStore({ store: window.sessionStorage })}
+      // Strip ?code=&state= from the URL after the redirect back from Keycloak.
       onSigninCallback={() => window.history.replaceState({}, document.title, window.location.pathname)}
     >
       <OidcBridge>{children}</OidcBridge>

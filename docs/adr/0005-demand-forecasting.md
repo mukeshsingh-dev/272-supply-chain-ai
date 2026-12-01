@@ -101,39 +101,39 @@ dead-letter queue. A dead-lettered forecast run is marked `FAILED`.
 
 ## Results
 
-Model `20261120010603-a78dd8ce`. It was trained on 2023-01-01 to 2025-06-30 and
-backtested on 2025-07-01 to 2025-12-31, using seed 272 data. WAPE in percent;
+Model `20261128195940-68eb55c4`. It was trained on 2023-12-01 to 2026-05-30 and
+backtested on 2026-05-31 to 2026-11-30, using seed 272 data. WAPE in percent;
 lower is better.
 
 | Segment | Weekly WAPE | Baseline weekly | Daily WAPE | Baseline daily |
 |---|---:|---:|---:|---:|
-| **Overall** | **14.9** | **22.5** | **33.3** | **47.6** |
-| BEV | 15.4 | 21.9 | 33.7 | 47.1 |
-| DAI | 14.8 | 22.2 | 33.3 | 47.6 |
-| ELE | 15.0 | 23.1 | 33.2 | 48.1 |
-| FRZ | 14.8 | 22.3 | 33.3 | 47.2 |
-| HHC | 14.6 | 23.1 | 33.1 | 47.9 |
-| OUT | 15.8 | 22.7 | 33.9 | 47.0 |
-| PAP | 14.7 | 22.7 | 33.1 | 47.7 |
-| PCR | 14.8 | 22.7 | 33.1 | 47.6 |
-| PHA | 15.1 | 23.4 | 33.3 | 48.7 |
-| SCH | 15.5 | 23.9 | 33.7 | 48.9 |
-| SNK | 14.1 | 21.3 | 32.7 | 46.6 |
-| WIN | 15.8 | 25.8 | 33.7 | 50.7 |
-| WH-01 Los Angeles | 15.4 | 22.5 | 33.7 | 47.4 |
-| WH-02 Seattle | 14.9 | 22.7 | 33.2 | 47.6 |
-| WH-03 Chicago | 14.4 | 22.0 | 33.0 | 47.5 |
-| WH-04 Dallas | 14.8 | 22.2 | 33.2 | 47.6 |
-| WH-05 New York | 14.6 | 22.3 | 33.1 | 48.0 |
-| WH-06 Miami | 15.3 | 23.0 | 33.5 | 47.5 |
-| WH-07 Denver | 15.3 | 22.9 | 33.5 | 47.5 |
-| WH-08 Phoenix | 14.9 | 22.5 | 33.4 | 47.4 |
+| **Overall** | **15.0** | **22.5** | **33.3** | **47.6** |
+| BEV | 15.2 | 22.4 | 33.4 | 47.8 |
+| DAI | 14.8 | 22.0 | 33.3 | 47.4 |
+| ELE | 14.9 | 22.6 | 33.5 | 48.0 |
+| FRZ | 14.9 | 22.7 | 33.3 | 47.6 |
+| HHC | 14.2 | 21.7 | 33.0 | 47.3 |
+| OUT | 15.5 | 23.1 | 33.8 | 47.8 |
+| PAP | 14.9 | 22.3 | 33.2 | 47.3 |
+| PCR | 14.5 | 22.0 | 33.0 | 47.2 |
+| PHA | 15.3 | 23.0 | 33.7 | 47.7 |
+| SCH | 15.7 | 24.1 | 33.7 | 49.0 |
+| SNK | 14.4 | 21.7 | 32.9 | 47.0 |
+| WIN | 16.0 | 24.9 | 34.0 | 49.5 |
+| WH-01 Los Angeles | 15.6 | 22.8 | 33.5 | 47.4 |
+| WH-02 Seattle | 14.9 | 22.8 | 33.1 | 47.6 |
+| WH-03 Chicago | 14.5 | 22.0 | 32.9 | 47.3 |
+| WH-04 Dallas | 14.6 | 22.1 | 33.2 | 47.4 |
+| WH-05 New York | 14.9 | 22.5 | 33.4 | 47.9 |
+| WH-06 Miami | 15.2 | 22.5 | 33.6 | 47.8 |
+| WH-07 Denver | 15.1 | 22.7 | 33.4 | 47.8 |
+| WH-08 Phoenix | 15.1 | 22.5 | 33.5 | 47.6 |
 
 The model passes the gate and beats the baseline in every category and warehouse.
-Weekly MAPE is 15.5% against 23.0%. Daily WAPE is much higher than weekly because
+Weekly MAPE is 15.5% against 22.7%. Daily WAPE is much higher than weekly because
 day-to-day noise mostly cancels out within a week; the Platform API plans
 replenishment over lead times of days to weeks, so the weekly number is the one
-that matters for decisions. The forecast is 2.3% below actual sales overall.
+that matters for decisions. The forecast is 3.6% above actual sales overall.
 
 Operational numbers on a 10-core laptop: loading the panel takes about 14 s,
 training 73 s, the backtest 5 s, and a 28-day forecast run that writes 112,000 rows

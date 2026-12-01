@@ -1,9 +1,11 @@
+import { useState } from "react";
 import { DEMO_USERS } from "../auth/demoUsers";
 import { useSession } from "../auth/session";
 import { fmt } from "../api/format";
 
 export function SignIn() {
   const session = useSession();
+  const [username, setUsername] = useState("ada.admin");
   return (
     <main className="signin">
       <div className="signin-card">
@@ -15,7 +17,7 @@ export function SignIn() {
           </div>
         </div>
         <p className="muted">
-          Forecasts, stockout risk, reorder and transfer approvals for 500 products across 8 distribution centers.
+          Forecasts, stockout risk, supplier orders and hub-to-store trucks for 10k+ products across 6 regional hubs and 30 stores.
         </p>
         {session.error && (
           <div className="notice error" role="alert">
@@ -23,9 +25,27 @@ export function SignIn() {
           </div>
         )}
         {session.mode === "oidc" ? (
-          <button type="button" className="btn primary" onClick={() => session.signIn()}>
-            Sign in with company SSO
-          </button>
+          <form
+            className="user-pick"
+            onSubmit={(event) => {
+              event.preventDefault();
+              session.signIn(username);
+            }}
+          >
+            <label className="field">
+              <span>User</span>
+              <select id="signin-user" className="input" value={username} onChange={(e) => setUsername(e.target.value)}>
+                {DEMO_USERS.map((user) => (
+                  <option key={user.username} value={user.username}>
+                    {user.username} · {user.roles.map(fmt.status).join(", ")}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button type="submit" className="btn primary">
+              Sign in
+            </button>
+          </form>
         ) : (
           <div className="user-pick">
             <div className="eyebrow">Demo mode · choose a user</div>

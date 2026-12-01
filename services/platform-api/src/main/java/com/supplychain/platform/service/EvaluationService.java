@@ -138,11 +138,11 @@ public class EvaluationService {
                 WHERE (CAST(:kind AS text) = 'SUPPLIER_DELAY' AND p.supplier_id = :supplierId)
                    OR (CAST(:kind AS text) = 'PORT_CLOSURE' AND supplier.region = 'CHINA'
                        AND i.warehouse_id = :warehouseId)
-                   OR (CAST(:kind AS text) = 'HEAT_WAVE' AND i.warehouse_id = :warehouseId
+                   OR (CAST(:kind AS text) = 'HEAT_WAVE' AND i.warehouse_id IN (SELECT warehouse_id FROM core.dim_warehouse WHERE hub_id = :warehouseId)
                        AND p.category IN ('BEV', 'FRZ', 'OUT'))
-                   OR (CAST(:kind AS text) = 'COLD_SNAP' AND i.warehouse_id = :warehouseId
+                   OR (CAST(:kind AS text) = 'COLD_SNAP' AND i.warehouse_id IN (SELECT warehouse_id FROM core.dim_warehouse WHERE hub_id = :warehouseId)
                        AND p.category IN ('WIN', 'PHA'))
-                   OR (CAST(:kind AS text) = 'PANIC_BUYING' AND i.warehouse_id = :warehouseId
+                   OR (CAST(:kind AS text) = 'PANIC_BUYING' AND i.warehouse_id IN (SELECT warehouse_id FROM core.dim_warehouse WHERE hub_id = :warehouseId)
                        AND p.category IN ('PAP', 'PCR', 'PHA', 'DAI'))
                    OR (CAST(:kind AS text) = 'VIRAL_PRODUCT' AND p.sku = :sku)
                 """)
@@ -206,32 +206,52 @@ public class EvaluationService {
     private RiskEngine.Assessment assessAt(String sku, String warehouseId, LocalDate day, int safetyDays) {
         var current = jdbc.sql("""
                 SELECT i.on_hand, COALESCE(s.lead_time_mean, 7) AS lead_time,
-                    COALESCE(s.lead_time_sd, 0) AS lead_sd, p.case_pack
+                    COALESCE(s.lead_time_sd, 0) AS lead_sd, p.case_pack,
+                    w.location_type, w.latitude, w.longitude,
+                    hub.latitude AS hub_latitude, hub.longitude AS hub_longitude
                 FROM core.fact_inventory_daily i
                 JOIN core.dim_product p ON p.sku = i.sku
                 JOIN core.dim_supplier s ON s.supplier_id = p.supplier_id
+                JOIN core.dim_warehouse w ON w.warehouse_id = i.warehouse_id
+                LEFT JOIN core.dim_warehouse hub ON hub.warehouse_id = w.hub_id
                 WHERE i.sku = :sku AND i.warehouse_id = :warehouseId AND i.feed_date <= :day
                 ORDER BY i.feed_date DESC LIMIT 1
                 """)
                 .param("sku", sku)
                 .param("warehouseId", warehouseId)
                 .param("day", day)
-                .query((rs, row) -> new CurrentCell(
-                        rs.getInt("on_hand"),
-                        rs.getDouble("lead_time"),
-                        rs.getDouble("lead_sd"),
-                        rs.getInt("case_pack")))
+                // A store is restocked by truck from its hub; a hub buys from the supplier.
+                .query((rs, row) -> "HUB".equals(rs.getString("location_type"))
+                        ? new CurrentCell(
+                                rs.getInt("on_hand"),
+                                rs.getDouble("lead_time"),
+                                rs.getDouble("lead_sd"),
+                                rs.getInt("case_pack"))
+                        : new CurrentCell(
+                                rs.getInt("on_hand"),
+                                OptimizationService.truckDays(com.supplychain.platform.risk.TransferPlanner.haversineMiles(
+                                        rs.getDouble("latitude"), rs.getDouble("longitude"),
+                                        rs.getDouble("hub_latitude"), rs.getDouble("hub_longitude"))),
+                                0,
+                                rs.getInt("case_pack")))
                 .optional()
                 .orElse(null);
         if (current == null) {
             return new RiskEngine.Assessment("LOW", 0, 0, 0, null, null, false);
         }
         double[] stats = jdbc.sql("""
-                SELECT COALESCE(avg(units_sold), 0)::double precision AS mean,
-                    COALESCE(stddev_samp(units_sold), 0)::double precision AS deviation
-                FROM core.fact_sales_daily
-                WHERE sku = :sku AND warehouse_id = :warehouseId
-                  AND feed_date > :day - 28 AND feed_date <= :day
+                SELECT COALESCE(avg(units), 0)::double precision AS mean,
+                    COALESCE(stddev_samp(units), 0)::double precision AS deviation
+                FROM (
+                    -- A hub's demand is what its stores sell.
+                    SELECT feed_date, sum(units_sold) AS units
+                    FROM core.fact_sales_daily
+                    WHERE sku = :sku AND warehouse_id IN (
+                        SELECT warehouse_id FROM core.dim_warehouse
+                        WHERE (warehouse_id = :warehouseId AND location_type = 'STORE') OR hub_id = :warehouseId)
+                      AND feed_date > :day - 28 AND feed_date <= :day
+                    GROUP BY feed_date
+                ) daily
                 """)
                 .param("sku", sku)
                 .param("warehouseId", warehouseId)

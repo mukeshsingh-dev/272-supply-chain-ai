@@ -45,8 +45,10 @@ public class PlatformReadService {
                 .optional()
                 .orElse(null);
         Map<String, Object> approvals = jdbc.sql("""
-                SELECT count(*) FILTER (WHERE status = 'PENDING_REVIEW') AS "pendingReview",
-                       count(*) FILTER (WHERE status = 'PENDING_MANAGER') AS "pendingManager",
+                SELECT count(DISTINCT COALESCE(shipment_id, recommendation_id))
+                           FILTER (WHERE status = 'PENDING_REVIEW') AS "pendingReview",
+                       count(DISTINCT COALESCE(shipment_id, recommendation_id))
+                           FILTER (WHERE status = 'PENDING_MANAGER') AS "pendingManager",
                        COALESCE(sum(quantity * unit_cost + COALESCE(freight_cost, 0))
                            FILTER (WHERE status IN ('PENDING_REVIEW', 'PENDING_MANAGER')), 0) AS "pendingValue"
                 FROM app.recommendation
@@ -57,8 +59,8 @@ public class PlatformReadService {
                         "pendingValue", rs.getBigDecimal("pendingValue")))
                 .single();
         Map<String, Object> orders = jdbc.sql("""
-                SELECT count(*) FILTER (WHERE kind = 'PURCHASE') AS "purchaseOrders",
-                       count(*) FILTER (WHERE kind = 'TRANSFER') AS "transferOrders",
+                SELECT count(DISTINCT order_id) FILTER (WHERE kind = 'PURCHASE') AS "purchaseOrders",
+                       count(DISTINCT order_id) FILTER (WHERE kind = 'TRANSFER') AS "transferOrders",
                        COALESCE(sum(total_value), 0) AS value
                 FROM app.draft_order
                 """)
@@ -153,6 +155,7 @@ public class PlatformReadService {
                 )
                 SELECT w.warehouse_id AS "warehouseId", w.warehouse_name AS name, w.city,
                     '' AS state, w.latitude, w.longitude,
+                    w.location_type AS "locationType", w.region, w.hub_id AS "hubId",
                     COALESCE(r.high, 0) AS high, COALESCE(r.medium, 0) AS medium,
                     COALESCE(r.low, 0) AS low, COALESCE(r.overstocked, 0) AS overstocked,
                     COALESCE(inbound.quantity, 0) AS "pendingInbound",
@@ -161,12 +164,15 @@ public class PlatformReadService {
                 LEFT JOIN risks r ON r.warehouse_id = w.warehouse_id
                 LEFT JOIN inbound ON inbound.warehouse_id = w.warehouse_id
                 LEFT JOIN outbound ON outbound.warehouse_id = w.warehouse_id
-                ORDER BY w.warehouse_id
+                ORDER BY w.location_type, w.warehouse_id
                 """)
                 .query((rs, row) -> {
                     Map<String, Object> result = new java.util.LinkedHashMap<>();
                     result.put("warehouseId", rs.getString("warehouseId"));
                     result.put("name", rs.getString("name"));
+                    result.put("locationType", rs.getString("locationType"));
+                    result.put("region", rs.getString("region"));
+                    result.put("hubId", rs.getString("hubId"));
                     result.put("city", rs.getString("city"));
                     result.put("state", rs.getString("state"));
                     result.put("latitude", rs.getBigDecimal("latitude"));
@@ -183,8 +189,20 @@ public class PlatformReadService {
     }
 
     public PageResponse<Map<String, Object>> risks(
-            String level, String warehouseId, String category, String search, int page, int size) {
+            String level, String warehouseId, String category, String search, String sort, int page, int size) {
         validatePage(page, size);
+        String order = switch (sort == null || sort.isBlank() ? "urgency" : sort) {
+            case "urgency" -> "CASE a.risk_level WHEN 'HIGH' THEN 0 WHEN 'MEDIUM' THEN 1 ELSE 2 END,"
+                    + " a.projected_stockout_date NULLS LAST";
+            case "stockout" -> "a.projected_stockout_date NULLS LAST";
+            case "cover" -> "a.on_hand / NULLIF(a.mean_daily_demand, 0) NULLS LAST";
+            case "demand" -> "a.mean_daily_demand DESC";
+            case "onHand" -> "a.on_hand";
+            case "product" -> "p.product_name";
+            case "warehouse" -> "a.warehouse_id";
+            default -> throw ApiException.badRequest(
+                    "sort must be urgency, stockout, cover, demand, onHand, product or warehouse");
+        };
         if (level != null && !level.isBlank() && !RISK_LEVELS.contains(level)) {
             throw ApiException.badRequest("level must be HIGH, MEDIUM or LOW");
         }
@@ -215,8 +233,7 @@ public class PlatformReadService {
                     a.overstocked, a.safety_stock AS "safetyStock", a.reorder_point AS "reorderPoint"
                 FROM app.risk_assessment a
                 JOIN core.dim_product p ON p.sku = a.sku
-                """ + filter + " ORDER BY CASE a.risk_level WHEN 'HIGH' THEN 0 WHEN 'MEDIUM' THEN 1 ELSE 2 END,"
-                        + " a.projected_stockout_date NULLS LAST, a.sku, a.warehouse_id OFFSET :offset LIMIT :size")
+                """ + filter + " ORDER BY " + order + ", a.sku, a.warehouse_id OFFSET :offset LIMIT :size")
                 .param("level", blankToNull(level))
                 .param("warehouseId", blankToNull(warehouseId))
                 .param("category", blankToNull(category))
@@ -375,42 +392,6 @@ public class PlatformReadService {
                 "matchedDefects", quality.get("matchedDefects"),
                 "rowsLoaded", feed.get("rowsLoaded"),
                 "rowsQuarantined", feed.get("rowsQuarantined"));
-    }
-
-    public PageResponse<Map<String, Object>> orders(String kind, int page, int size) {
-        validatePage(page, size);
-        if (kind != null && !kind.isBlank() && !List.of("PURCHASE", "TRANSFER").contains(kind)) {
-            throw ApiException.badRequest("kind must be PURCHASE or TRANSFER");
-        }
-        long total = jdbc.sql("SELECT count(*) FROM app.draft_order WHERE (CAST(:kind AS text) IS NULL OR kind = :kind)")
-                .param("kind", blankToNull(kind))
-                .query(Long.class)
-                .single();
-        List<Map<String, Object>> items = jdbc.sql("""
-                SELECT o.order_id AS "orderId", o.kind, o.recommendation_id AS "recommendationId",
-                    o.sku, p.product_name AS "productName", o.warehouse_id AS "warehouseId",
-                    o.source_warehouse_id AS "sourceWarehouseId", o.supplier_id AS "supplierId",
-                    o.quantity, o.total_value AS "totalValue", o.freight_cost AS "freightCost",
-                    o.expected_arrival AS "expectedArrival", o.status, o.created_by AS "createdBy",
-                    o.created_at AS "createdAt"
-                FROM app.draft_order o JOIN core.dim_product p ON p.sku = o.sku
-                WHERE (CAST(:kind AS text) IS NULL OR o.kind = :kind)
-                ORDER BY o.created_at DESC OFFSET :offset LIMIT :size
-                """)
-                .param("kind", blankToNull(kind))
-                .param("offset", page * size)
-                .param("size", size)
-                .query((rs, row) -> {
-                    Map<String, Object> item = new java.util.LinkedHashMap<>();
-                    for (String column : List.of("orderId", "kind", "recommendationId", "sku", "productName",
-                            "warehouseId", "sourceWarehouseId", "supplierId", "quantity", "totalValue",
-                            "freightCost", "expectedArrival", "status", "createdBy", "createdAt")) {
-                        item.put(column, rs.getObject(column));
-                    }
-                    return item;
-                })
-                .list();
-        return PageResponse.of(items, page, size, total);
     }
 
     private Map<String, Object> mapRisk(java.sql.ResultSet rs) throws java.sql.SQLException {

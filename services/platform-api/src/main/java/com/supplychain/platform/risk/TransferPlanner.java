@@ -19,7 +19,26 @@ public final class TransferPlanner {
             double supplierLeadDays,
             double freightCostPerMile,
             List<WarehouseSurplus> warehouses) {
-        if (requiredQuantity < 0 || supplierLeadDays < 0 || freightCostPerMile < 0) {
+        return plan(targetWarehouseId, targetLatitude, targetLongitude, requiredQuantity, supplierLeadDays,
+                freightCostPerMile, warehouses, null);
+    }
+
+    /**
+     * Plans truck transfers from the nearest warehouses with spare stock. With {@code maxTransitDays}, a source
+     * whose truck would take longer (in whole days, as shown to the user) is skipped, so no transfer lands after
+     * the stockout; the shortfall is left to a supplier reorder.
+     */
+    public static List<Transfer> plan(
+            String targetWarehouseId,
+            double targetLatitude,
+            double targetLongitude,
+            int requiredQuantity,
+            double supplierLeadDays,
+            double freightCostPerMile,
+            List<WarehouseSurplus> warehouses,
+            Integer maxTransitDays) {
+        if (requiredQuantity < 0 || supplierLeadDays < 0 || freightCostPerMile < 0
+                || (maxTransitDays != null && maxTransitDays < 0)) {
             throw new IllegalArgumentException("transfer planner values are outside supported ranges");
         }
         int[] remaining = {requiredQuantity};
@@ -31,6 +50,7 @@ public final class TransferPlanner {
                     return new Candidate(source, miles, transitDays);
                 })
                 .filter(candidate -> candidate.transitDays() < supplierLeadDays)
+                .filter(candidate -> maxTransitDays == null || Math.ceil(candidate.transitDays()) <= maxTransitDays)
                 .sorted(Comparator.comparingDouble(Candidate::miles).thenComparing(candidate -> candidate.source().warehouseId()))
                 .takeWhile(candidate -> remaining[0] > 0)
                 .map(candidate -> {

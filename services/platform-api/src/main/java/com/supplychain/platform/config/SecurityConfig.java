@@ -34,6 +34,13 @@ import org.springframework.security.web.access.AccessDeniedHandler;
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
 import org.springframework.web.cors.CorsConfiguration;
 
+/**
+ * Spring Security setup for the Platform API as a stateless OAuth2 resource server.
+ *
+ * <p>Every request except health, metrics and API docs must carry a Keycloak-issued JWT. Realm roles
+ * become {@code ROLE_*} authorities that the {@code @PreAuthorize} checks on controllers rely on,
+ * and authentication or authorization failures are returned as RFC 9457 problem+json bodies.
+ */
 @Configuration
 @EnableMethodSecurity
 public class SecurityConfig {
@@ -42,6 +49,11 @@ public class SecurityConfig {
         return new ObjectMapper();
     }
 
+    /**
+     * Verifies token signatures against Keycloak's JWKS endpoint, then checks the issuer and requires the
+     * {@code platform-api} audience. The JWKS URI is internal while the issuer is the public URL, so they
+     * are configured separately.
+     */
     @Bean
     JwtDecoder jwtDecoder(
             @Value("${platform.security.jwk-set-uri}") String jwkSetUri,
@@ -52,6 +64,7 @@ public class SecurityConfig {
                 ? OAuth2TokenValidatorResult.success()
                 : OAuth2TokenValidatorResult.failure(
                         new OAuth2Error("invalid_token", "Required audience platform-api is missing", null));
+        // Run the issuer check first and only check the audience if the issuer is valid.
         decoder.setJwtValidator(jwt -> {
             OAuth2TokenValidatorResult issuerResult = issuerValidator.validate(jwt);
             return issuerResult.hasErrors() ? issuerResult : audienceValidator.validate(jwt);
@@ -59,12 +72,18 @@ public class SecurityConfig {
         return decoder;
     }
 
+    /**
+     * Maps Keycloak's {@code realm_access.roles} claim to Spring authorities. Only the four platform roles
+     * are kept, so other realm roles (such as Keycloak defaults) grant nothing. The principal name is the
+     * Keycloak username, falling back to the token subject.
+     */
     @Bean
     Converter<Jwt, AbstractAuthenticationToken> realmRoleConverter() {
         return jwt -> {
             Object realmAccess = jwt.getClaims().get("realm_access");
             if (!(realmAccess instanceof java.util.Map<?, ?> realm)
                     || !(realm.get("roles") instanceof Collection<?> roles)) {
+                // A token without realm roles still authenticates but has no authorities.
                 return new JwtAuthenticationToken(jwt, List.of());
             }
             List<GrantedAuthority> authorities = new ArrayList<>();
@@ -86,6 +105,8 @@ public class SecurityConfig {
             IdempotencyFilter idempotencyFilter,
             AuthenticationEntryPoint problemEntryPoint,
             AccessDeniedHandler problemDeniedHandler) throws Exception {
+        // CSRF protection is off because the API uses bearer tokens, not cookies, and keeps no session.
+        // No CORS origins are allowed: the dashboard reaches the API through the same-origin Caddy proxy.
         http.csrf(AbstractHttpConfigurer::disable)
                 .cors(cors -> cors.configurationSource(request -> {
                     CorsConfiguration config = new CorsConfiguration();
@@ -116,10 +137,15 @@ public class SecurityConfig {
                                         + "base-uri 'self'; object-src 'none'"))
                         .referrerPolicy(referrer -> referrer.policy(ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER))
                         .cacheControl(Customizer.withDefaults()));
+        // Idempotency runs after authorization so stored responses are keyed to an authenticated caller.
         http.addFilterAfter(idempotencyFilter, AuthorizationFilter.class);
         return http.build();
     }
 
+    /**
+     * IdempotencyFilter is a {@code @Component}, so Spring Boot would also register it as a plain servlet
+     * filter. Disabling that registration keeps it running once, inside the security chain only.
+     */
     @Bean
     FilterRegistrationBean<IdempotencyFilter> idempotencyServletRegistration(IdempotencyFilter filter) {
         FilterRegistrationBean<IdempotencyFilter> registration = new FilterRegistrationBean<>(filter);
@@ -127,16 +153,22 @@ public class SecurityConfig {
         return registration;
     }
 
+    /** Returns 401 as problem+json when a token is missing or invalid. */
     @Bean
     AuthenticationEntryPoint problemEntryPoint() {
         return (request, response, exception) -> writeSecurityProblem(request, response, HttpStatus.UNAUTHORIZED, "Unauthorized");
     }
 
+    /** Returns 403 as problem+json when an authenticated user lacks the required role. */
     @Bean
     AccessDeniedHandler problemDeniedHandler() {
         return (request, response, exception) -> writeSecurityProblem(request, response, HttpStatus.FORBIDDEN, "Forbidden");
     }
 
+    /**
+     * Writes a problem+json body directly to the response. Security errors are raised before the request
+     * reaches a controller, so {@link com.supplychain.platform.api.ApiExceptionHandler} cannot format them.
+     */
     private static void writeSecurityProblem(
             jakarta.servlet.http.HttpServletRequest request,
             jakarta.servlet.http.HttpServletResponse response,

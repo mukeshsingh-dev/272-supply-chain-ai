@@ -1,11 +1,20 @@
+// Side drawer opened from the Risks page for one product at one location. Shows the projected stock
+// line, any pending truck or reorder that could be decided in place, the demand history and forecast,
+// and the stock, supplier and open purchase order details behind the risk level.
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
+import { Link } from "react-router-dom";
 import { api } from "../api/endpoints";
 import { fmt } from "../api/format";
 import { RiskChip } from "../components/RiskChip";
 import { Empty, ErrorState, Loading } from "../components/States";
 import { ForecastChart } from "./ForecastChart";
+import { RecommendationCard } from "./RecommendationCard";
+import { groupShipments } from "./shipments";
+import { StockChart } from "./StockChart";
+import { demandFrom, projectStock } from "./stockProjection";
 
+/** Modal drawer for one SKU/location. Escape, the backdrop or Close dismiss it. */
 export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehouseId: string; onClose: () => void }) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const detail = useQuery({
@@ -17,6 +26,21 @@ export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehou
     queryFn: ({ signal }) => api.series(sku, warehouseId, 120, signal),
   });
 
+  // The pending truck or reorder that would refill this product here, shown as a card that can be decided in place.
+  const pending = useQuery({
+    queryKey: ["recommendations", "drawer", sku, warehouseId],
+    queryFn: ({ signal }) =>
+      api.recommendations({ status: "PENDING_REVIEW,PENDING_MANAGER", sku, warehouseId, page: 0, size: 20 }, signal),
+  });
+  const settings = useQuery({ queryKey: ["settings"], queryFn: ({ signal }) => api.settings(signal) });
+  const limit = settings.data?.find((s) => s.key === "planner_limit_usd")?.value ?? 10000;
+  // Keep whole shipment cards, but only those with a line for this product here.
+  const cards = groupShipments(pending.data?.items ?? []).filter((lines) =>
+    lines.some((line) => line.sku === sku && line.warehouseId === warehouseId),
+  );
+  const inbound = cards.flat().filter((line) => line.sku === sku && line.warehouseId === warehouseId);
+
+  // Move focus into the dialog on open and close it on Escape.
   useEffect(() => {
     closeRef.current?.focus();
     const onKey = (event: KeyboardEvent) => {
@@ -27,6 +51,17 @@ export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehou
   }, [onClose]);
 
   const d = detail.data;
+  // Project stock forward from the last day of sales history, counting open POs and the pending lines,
+  // so the chart can compare the plan with and without approving them.
+  const start = series.data?.data.history.at(-1)?.date;
+  const points =
+    d && start && series.data
+      ? projectStock(start, d.risk.onHand, demandFrom(series.data.data.forecast, start, d.risk.meanDailyDemand), d.openOrders, inbound)
+      : null;
+  const arrivals = [
+    ...(d?.openOrders ?? []).map((po) => ({ date: po.expectedDate, label: po.poId })),
+    ...inbound.map((line) => ({ date: line.expectedArrival, label: line.kind === "TRANSFER" ? "new truck" : "new reorder" })),
+  ];
   return (
     <>
       <div className="drawer-backdrop" onClick={onClose} aria-hidden="true" />
@@ -49,6 +84,38 @@ export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehou
             Close
           </button>
         </div>
+
+        <section className="panel">
+          <div className="panel-head">
+            <h3>When does it run out?</h3>
+            {d?.risk.projectedStockoutDate && <span className="chip high">Runs out {fmt.date(d.risk.projectedStockoutDate)}</span>}
+          </div>
+          {(detail.isLoading || series.isLoading) && <Loading label="Projecting stock" />}
+          {points && d && <StockChart points={points} risk={d.risk} arrivals={arrivals} />}
+        </section>
+
+        <section className="panel">
+          <div className="panel-head">
+            <h3>Suggested action</h3>
+          </div>
+          {pending.isLoading && <Loading label="Loading suggestions" />}
+          {pending.error && <ErrorState error={pending.error} retry={() => void pending.refetch()} />}
+          {pending.data && cards.length === 0 && (
+            <p className="muted" style={{ margin: 0 }}>
+              Nothing to approve for this product here.
+            </p>
+          )}
+          <div className="rec-list">
+            {cards.map((lines) => (
+              <div key={`${lines[0].recommendationId}-${lines[0].version}`} style={{ display: "grid", gap: 6 }}>
+                <Link to={`/approvals?warehouseId=${encodeURIComponent(warehouseId)}`} onClick={onClose}>
+                  Open this truck in Approvals →
+                </Link>
+                <RecommendationCard rec={lines[0]} lines={lines} plannerLimit={limit} />
+              </div>
+            ))}
+          </div>
+        </section>
 
         <section className="panel">
           <div className="panel-head">
@@ -77,7 +144,7 @@ export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehou
                 <div><dt>On hand</dt><dd className="num">{fmt.int(d.risk.onHand)}</dd></div>
                 <div><dt>On order</dt><dd className="num">{fmt.int(d.risk.onOrder)}</dd></div>
                 <div><dt>Daily demand</dt><dd className="num">{d.risk.meanDailyDemand.toFixed(1)} ± {d.risk.sdDailyDemand.toFixed(1)}</dd></div>
-                <div><dt>Days of cover</dt><dd className="num">{d.risk.daysOfCover ?? "beyond horizon"}</dd></div>
+                <div><dt>Days of cover incl. on order</dt><dd className="num">{d.risk.daysOfCover == null ? "beyond horizon" : d.risk.daysOfCover.toFixed(1)}</dd></div>
                 <div><dt>Projected stockout</dt><dd>{fmt.date(d.risk.projectedStockoutDate)}</dd></div>
                 <div><dt>Supplier lead time</dt><dd className="num">{d.risk.leadTimeDays.toFixed(1)} days</dd></div>
                 <div><dt>Safety stock</dt><dd className="num">{fmt.int(d.risk.safetyStock)}</dd></div>
@@ -96,7 +163,6 @@ export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehou
                 <div><dt>Shelf life</dt><dd>{d.product.shelfLifeDays ? `${d.product.shelfLifeDays} days` : "none"}</dd></div>
               </dl>
             </section>
-
             <section className="panel">
               <h3 style={{ marginBottom: 10 }}>Open purchase orders</h3>
               {d.openOrders.length === 0 ? (
@@ -122,32 +188,6 @@ export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehou
                   </table>
                 </div>
               )}
-            </section>
-
-            <section className="panel">
-              <h3 style={{ marginBottom: 10 }}>Same product at other warehouses</h3>
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr><th>Warehouse</th><th>Risk</th><th className="num">On hand</th><th className="num">Cover</th></tr>
-                  </thead>
-                  <tbody>
-                    {d.otherWarehouses.map((w) => (
-                      <tr key={w.warehouseId}>
-                        <td className="mono">{w.warehouseId}</td>
-                        <td>
-                          <span className="btn-row" style={{ gap: 4 }}>
-                            <RiskChip level={w.riskLevel} />
-                            {w.overstocked && <span className="chip over">Overstock</span>}
-                          </span>
-                        </td>
-                        <td className="num">{fmt.int(w.onHand)}</td>
-                        <td className="num">{w.daysOfCover == null ? "—" : `${w.daysOfCover} d`}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
             </section>
           </>
         )}

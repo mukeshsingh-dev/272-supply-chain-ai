@@ -60,22 +60,34 @@ def check_file(
     if not expected or actual != expected.get("sha256"):
         return [], [{"line_number": 0, "reason_code": "FILE_CHECKSUM_MISMATCH", "raw": {}}]
     fields, rows = _read_csv(path)
-    errors: list[dict] = []
-    good: list[dict] = []
     if not kind or fields != SPECS[kind][0]:
-        errors.append(
+        return [], [
             {"line_number": 1, "reason_code": "FILE_SCHEMA_MISMATCH", "raw": {"header": fields}}
-        )
-        return [], errors
+        ]
     if str(len(rows)) != str(expected.get("row_count", len(rows))):
-        errors.append(
+        return [], [
             {
                 "line_number": 0,
                 "reason_code": "FILE_ROW_COUNT_MISMATCH",
                 "raw": {"actual": len(rows), "expected": expected.get("row_count")},
             }
-        )
-        return [], errors
+        ]
+    return check_rows(kind, rows, known, expected_date)
+
+
+def check_rows(
+    kind: str,
+    rows: list[dict],
+    known: dict[str, set[str]],
+    expected_date: str | None = None,
+) -> tuple[list[dict], list[dict]]:
+    """Check each row of a feed whose header already matched; the worker and uploads share it.
+
+    Returns (good, errors). If more than 5% of rows are bad, the whole file is rejected:
+    good is empty and a QUALITY_GATE_REJECTED entry comes first.
+    """
+    errors: list[dict] = []
+    good: list[dict] = []
     seen: set[str] = set()
     key_field = KEY_FIELDS[kind]
     for line_number, row in enumerate(rows, 2):
@@ -109,9 +121,10 @@ def check_file(
     return good, errors
 
 
-def _load_with_copy(db, kind: str, rows: list[dict], run_id: str) -> None:
+def _load_with_copy(db, kind: str, rows: list[dict], run_id: str) -> int:
+    """Insert good rows; returns how many were new (keys already loaded are skipped)."""
     if not rows:
-        return
+        return 0
     if kind == "sales":
         columns = [
             "feed_date",
@@ -173,6 +186,7 @@ def _load_with_copy(db, kind: str, rows: list[dict], run_id: str) -> None:
             "event_type",
             "event_time",
             "supplier_id",
+            "source_warehouse_id",
             "warehouse_id",
             "sku",
             "quantity",
@@ -185,7 +199,8 @@ def _load_with_copy(db, kind: str, rows: list[dict], run_id: str) -> None:
                 r["po_id"],
                 r["event_type"],
                 r["event_time"],
-                r["supplier_id"],
+                r["supplier_id"] or None,
+                r.get("source_warehouse_id") or None,
                 r["warehouse_id"],
                 r["sku"],
                 int(r["quantity"]),
@@ -195,7 +210,7 @@ def _load_with_copy(db, kind: str, rows: list[dict], run_id: str) -> None:
             for r in rows
         ]
         target, temp = "core.fact_po_event", "tmp_po_event"
-        types = "event_id text, po_id text, event_type text, event_time timestamptz, supplier_id text, warehouse_id text, sku text, quantity int, eta date, etl_run_id uuid"
+        types = "event_id text, po_id text, event_type text, event_time timestamptz, supplier_id text, source_warehouse_id text, warehouse_id text, sku text, quantity int, eta date, etl_run_id uuid"
     else:
         columns = ["receipt_id", "po_id", "receipt_date", "quantity", "warehouse_id", "etl_run_id"]
         values = [
@@ -220,6 +235,7 @@ def _load_with_copy(db, kind: str, rows: list[dict], run_id: str) -> None:
         cur.execute(
             f"INSERT INTO {target} ({','.join(columns)}) SELECT {','.join(columns)} FROM {temp} ON CONFLICT DO NOTHING"
         )
+        return cur.rowcount
 
 
 def _db_catalog(db, root: Path) -> None:
@@ -232,7 +248,17 @@ def _db_catalog(db, root: Path) -> None:
         (
             "warehouses.csv",
             "core.dim_warehouse",
-            ["warehouse_id", "warehouse_name", "city", "latitude", "longitude", "climate_scale"],
+            [
+                "warehouse_id",
+                "warehouse_name",
+                "city",
+                "latitude",
+                "longitude",
+                "climate_scale",
+                "location_type",
+                "region",
+                "hub_id",
+            ],
         ),
         (
             "products.csv",
@@ -254,7 +280,7 @@ def _db_catalog(db, root: Path) -> None:
         with db.cursor() as cursor:
             cursor.executemany(
                 f"INSERT INTO {table} ({','.join(columns)}) VALUES ({placeholders}) ON CONFLICT DO NOTHING",
-                [tuple(row[column] for column in columns) for row in rows],
+                [tuple(row[column] or None for column in columns) for row in rows],
             )
 
 

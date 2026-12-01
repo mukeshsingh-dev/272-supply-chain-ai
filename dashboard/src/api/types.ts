@@ -33,6 +33,9 @@ export interface Summary {
   forecastServiceCircuit: "CLOSED" | "OPEN" | "HALF_OPEN" | string;
 }
 
+export type LocationType = "HUB" | "STORE";
+
+/** A hub or a store. Suppliers ship to hubs; each hub trucks stock to the stores in its region. */
 export interface Warehouse {
   warehouseId: string;
   name: string;
@@ -40,6 +43,10 @@ export interface Warehouse {
   state: string;
   latitude: number;
   longitude: number;
+  locationType: LocationType;
+  region: string | null;
+  /** The hub that restocks this store; null for a hub. */
+  hubId: string | null;
   high: number;
   medium: number;
   low: number;
@@ -158,6 +165,12 @@ export interface Recommendation {
   endorsedBy: string | null;
   decidedBy: string | null;
   version: number;
+  /** Transfers on the same route in one run share a truck; they are approved together. */
+  shipmentId?: string | null;
+  /** When the product runs out at the destination warehouse; only set in inbox lists. */
+  stockoutDate?: string | null;
+  /** The optimization run's "today": the date its data runs to. Only set in inbox lists. */
+  asOfDate?: string | null;
 }
 
 export interface RecommendationEvent {
@@ -180,10 +193,16 @@ export interface RecommendationDetail {
 export interface Decision {
   recommendation: Recommendation;
   draftOrderId: string | null;
+  /** Products this decision covered. */
+  shipmentLines?: number;
+  /** Products left waiting on a new truck. */
+  deferredLines?: number;
 }
 
 export interface DraftOrder {
   orderId: string;
+  /** Line within the order; a shipment's order has one line per product. */
+  lineNo?: number;
   kind: "PURCHASE" | "TRANSFER";
   recommendationId: string;
   sku: string;
@@ -194,11 +213,23 @@ export interface DraftOrder {
   quantity: number;
   totalValue: number;
   freightCost: number | null;
+  /** The truck this line rides on; its first characters make the TRK id. */
+  shipmentId?: string | null;
+  distanceMiles?: number | null;
+  /** Days from approval to arrival: a loading day plus a day per 500 miles. */
+  leadDays?: number;
+  /** The day the truck leaves the hub; the day before is spent loading. */
+  leavesOn?: string;
   expectedArrival: string;
-  status: string;
+  status: OrderStatus;
+  startedAt?: string | null;
+  arrivedAt?: string | null;
   createdBy: string;
   createdAt: string;
 }
+
+/** Where a truck is: loading at the hub, on the road, or delivered. */
+export type OrderStatus = "NOT_STARTED" | "IN_TRANSIT" | "ARRIVED";
 
 export interface AuditEntry {
   auditId: number;
@@ -254,6 +285,16 @@ export interface ModelList {
   total: number;
 }
 
+export interface OptimizationRun {
+  runId: string;
+  status: "RUNNING" | "SUCCEEDED" | "FAILED";
+  requestedBy: string;
+  startedAt: string;
+  finishedAt: string | null;
+  result: OptimizationRunSummary | null;
+  error: string | null;
+}
+
 export interface OptimizationRunSummary {
   runId: string;
   asOfDate: string;
@@ -298,4 +339,30 @@ export interface Evaluation {
   flaggedCells: number;
   cellShare: number;
   disruptions: DisruptionResult[];
+}
+
+export type FeedKind = "sales" | "inventory";
+
+/** What happened to an uploaded feed; field names come from the forecast service as is. */
+export interface FeedUploadResult {
+  file_key: string;
+  etl_run_id: string;
+  kind: FeedKind;
+  feed_date: string;
+  sha256: string;
+  /** LOADED: every row good. QUARANTINED: bad rows set aside, the rest loaded. REJECTED: nothing loaded. */
+  status: "LOADED" | "QUARANTINED" | "REJECTED";
+  /** Why the whole file was rejected, e.g. FILE_SCHEMA_MISMATCH or QUALITY_GATE_REJECTED. */
+  reason?: string;
+  detail?: string;
+  row_count: number;
+  good_rows: number;
+  /** Good rows that were new; the rest were already loaded. */
+  inserted_rows: number;
+  quarantined_rows: number;
+  reasons: { reason_code: string; count: number }[];
+  /** The first 100 bad rows. */
+  bad_rows: { line_number: number; reason_code: string; row: Record<string, string> }[];
+  expected_header: string[];
+  header?: string[];
 }

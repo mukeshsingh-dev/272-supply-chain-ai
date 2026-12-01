@@ -4,6 +4,7 @@ import com.supplychain.platform.service.AuditService;
 import com.supplychain.platform.service.EvaluationService;
 import com.supplychain.platform.service.ForecastClient;
 import com.supplychain.platform.service.OptimizationService;
+import com.supplychain.platform.service.OrderService;
 import com.supplychain.platform.service.PlatformReadService;
 import com.supplychain.platform.service.RecommendationService;
 import com.supplychain.platform.service.SettingService;
@@ -15,10 +16,13 @@ import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 import java.net.URI;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
@@ -45,6 +49,7 @@ public class PlatformController {
     private final ForecastClient forecastClient;
     private final EvaluationService evaluationService;
     private final AuditService auditService;
+    private final OrderService orderService;
     private final HttpServletRequest request;
 
     public PlatformController(
@@ -55,6 +60,7 @@ public class PlatformController {
             ForecastClient forecastClient,
             EvaluationService evaluationService,
             AuditService auditService,
+            OrderService orderService,
             HttpServletRequest request) {
         this.readService = readService;
         this.recommendationService = recommendationService;
@@ -63,6 +69,7 @@ public class PlatformController {
         this.forecastClient = forecastClient;
         this.evaluationService = evaluationService;
         this.auditService = auditService;
+        this.orderService = orderService;
         this.request = request;
     }
 
@@ -94,9 +101,10 @@ public class PlatformController {
             @RequestParam(required = false) String warehouseId,
             @RequestParam(required = false) String category,
             @RequestParam(required = false) String search,
+            @RequestParam(required = false) String sort,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "50") int size) {
-        return readService.risks(level, warehouseId, category, search, page, size);
+        return readService.risks(level, warehouseId, category, search, sort, page, size);
     }
 
     @GetMapping("/risks/{sku}/{warehouseId}")
@@ -134,9 +142,11 @@ public class PlatformController {
             @RequestParam(required = false) String status,
             @RequestParam(required = false) String kind,
             @RequestParam(required = false) String warehouseId,
+            @RequestParam(required = false) String sku,
+            @RequestParam(required = false) String sort,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "50") int size) {
-        return recommendationService.list(status, kind, warehouseId, page, size);
+        return recommendationService.list(status, kind, warehouseId, sku, sort, page, size);
     }
 
     @GetMapping("/recommendations/{id}")
@@ -157,7 +167,8 @@ public class PlatformController {
                 id,
                 version,
                 body == null ? null : body.comment(),
-                body == null ? null : body.quantity());
+                body == null ? null : body.quantity(),
+                body == null ? null : body.lineIds());
         Map<?, ?> recommendation = (Map<?, ?>) result.get("recommendation");
         long updatedVersion = ((Number) recommendation.get("version")).longValue();
         return ResponseEntity.ok().eTag(IfMatch.etag(updatedVersion)).body(result);
@@ -169,7 +180,8 @@ public class PlatformController {
             @PathVariable UUID id,
             @RequestHeader(value = HttpHeaders.IF_MATCH, required = false) String ifMatch,
             @Valid @RequestBody RejectRequest body) {
-        Map<String, Object> result = recommendationService.reject(id, IfMatch.requireVersion(ifMatch), body.comment());
+        Map<String, Object> result = recommendationService.reject(
+                id, IfMatch.requireVersion(ifMatch), body.comment(), body.lineIds());
         Map<?, ?> recommendation = (Map<?, ?>) result.get("recommendation");
         long updatedVersion = ((Number) recommendation.get("version")).longValue();
         return ResponseEntity.ok().eTag(IfMatch.etag(updatedVersion)).body(result);
@@ -178,9 +190,17 @@ public class PlatformController {
     @GetMapping("/orders")
     public PageResponse<Map<String, Object>> orders(
             @RequestParam(required = false) String kind,
+            @RequestParam(required = false) String status,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "50") int size) {
-        return readService.orders(kind, page, size);
+        return orderService.list(kind, status, page, size);
+    }
+
+    /** Marks a truck as on the way (IN_TRANSIT) or arrived (ARRIVED); status only moves forward. */
+    @PostMapping("/orders/{orderId}/status")
+    @PreAuthorize("hasAnyRole('PLANNER', 'SUPPLY_MANAGER', 'ADMIN')")
+    public Map<String, Object> advanceOrder(@PathVariable String orderId, @Valid @RequestBody OrderStatusRequest body) {
+        return orderService.advance(orderId, body.status());
     }
 
     @GetMapping("/audit")
@@ -216,8 +236,59 @@ public class PlatformController {
 
     @PostMapping("/optimization-runs")
     @PreAuthorize("hasAnyRole('PLANNER', 'ADMIN')")
-    public Map<String, Object> optimize() {
-        return optimizationService.run();
+    public ResponseEntity<Map<String, Object>> optimize() {
+        Map<String, Object> run = optimizationService.start();
+        return ResponseEntity.accepted()
+                .location(URI.create("/api/v1/optimization-runs/" + run.get("runId")))
+                .body(run);
+    }
+
+    @GetMapping("/optimization-runs/{runId}")
+    public Map<String, Object> optimizationRun(@PathVariable String runId) {
+        try {
+            return optimizationService.status(UUID.fromString(runId));
+        } catch (IllegalArgumentException exception) {
+            throw ApiException.badRequest("runId must be a UUID");
+        }
+    }
+
+    private static final Set<String> FEED_KINDS = Set.of("sales", "inventory");
+
+    /**
+     * Upload one day's sales or inventory feed as a CSV body. The forecast service runs the
+     * ETL worker's checks, loads the good rows and quarantines the bad ones. Bodies are capped
+     * at 1 MiB by the idempotency filter.
+     */
+    @PostMapping(value = "/feeds", consumes = "text/csv")
+    @PreAuthorize("hasRole('ADMIN')")
+    public Map<String, Object> uploadFeed(
+            @RequestParam String kind,
+            @RequestParam String feedDate,
+            @RequestBody(required = false) byte[] body) {
+        if (!FEED_KINDS.contains(kind)) {
+            throw ApiException.unprocessable("kind must be sales or inventory");
+        }
+        LocalDate date;
+        try {
+            date = LocalDate.parse(feedDate);
+        } catch (DateTimeParseException exception) {
+            throw ApiException.unprocessable("feedDate must be a date such as 2026-11-30");
+        }
+        if (body == null || body.length == 0) {
+            throw ApiException.unprocessable("the file is empty");
+        }
+        Map<String, Object> result = forecastClient.uploadFeed(
+                kind, date, body, Actor.current().username(), requestId());
+        // The audit entry keeps the counts and reasons, not the rows' contents.
+        var summary = new LinkedHashMap<String, Object>();
+        for (String key : List.of("kind", "feed_date", "sha256", "status", "reason", "row_count",
+                "good_rows", "inserted_rows", "quarantined_rows", "reasons")) {
+            if (result.get(key) != null) {
+                summary.put(key, result.get(key));
+            }
+        }
+        auditService.record("FEED_UPLOADED", "feed_file", String.valueOf(result.get("file_key")), null, summary);
+        return result;
     }
 
     @GetMapping("/jobs")
@@ -302,11 +373,15 @@ public class PlatformController {
 
     public record ApproveRequest(
             @Size(max = 500) String comment,
-            @Positive Integer quantity) {}
+            @Positive Integer quantity,
+            @Size(max = 500) List<UUID> lineIds) {}
 
-    public record RejectRequest(@NotBlank @Size(max = 500) String comment) {}
+    /** lineIds, when given, rejects only those products of a shipment; the rest stay waiting. */
+    public record RejectRequest(@NotBlank @Size(max = 500) String comment, @Size(max = 500) List<UUID> lineIds) {}
 
     public record SettingUpdateRequest(@NotNull BigDecimal value) {}
+
+    public record OrderStatusRequest(@NotBlank String status) {}
 
     public record ActivationRequest(@NotBlank @Size(min = 3, max = 500) String reason) {}
 }

@@ -9,3 +9,6 @@ services_enabled   = false # deploy.sh flips this after the database is migrated
 
 # Public at /grafana/: a weak value lets anyone sign in. Leave unset for a random password.
 # grafana_admin_password = ""
+
+# The demo users' password (at least 8 characters with a digit). Public too; leave unset for a random one.
+# demo_user_password = ""

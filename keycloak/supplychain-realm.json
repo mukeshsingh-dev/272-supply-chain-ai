@@ -9,7 +9,7 @@
   "minimumQuickLoginWaitSeconds": 60,
   "waitIncrementSeconds": 60,
   "failureFactor": 5,
-  "passwordPolicy": "length(12) and digits(1) and upperCase(1)",
+  "passwordPolicy": "length(8) and digits(1)",
   "roles": {
     "realm": [
       { "name": "VIEWER", "description": "Read supply chain dashboards" },

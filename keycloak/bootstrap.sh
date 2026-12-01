@@ -22,6 +22,11 @@ do
   sleep 2
 done
 
+# The realm file is only imported on the first start, so set the policy here too. It
+# is relaxed for the class demo so all four users can share the short demo password.
+"$KC_HOME/bin/kcadm.sh" update realms/supplychain \
+  -s "passwordPolicy=length(8) and digits(1)" --config "$ADMIN_CONFIG"
+
 for user_spec in \
   "vic.viewer:VIEWER:Vic:Viewer" \
   "pat.planner:PLANNER:Pat:Planner" \

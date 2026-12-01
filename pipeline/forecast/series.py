@@ -7,35 +7,49 @@ class SeriesNotFound(LookupError):
     """Raised when the sku or warehouse is unknown."""
 
 
+# A store's own series, or for a hub the sum over the stores it restocks: a hub sells nothing itself,
+# its demand is what its stores sell. Stock on hand and stockouts are the location's own.
 HISTORY_QUERY = """
-WITH latest AS (
-    SELECT max(feed_date) AS last_day
+WITH sales AS (
+    SELECT feed_date, sum(units_sold)::int AS units_sold, bool_or(promo_flag) AS promo_flag
     FROM core.fact_sales_daily
-    WHERE sku = %(sku)s AND warehouse_id = %(warehouse_id)s
+    WHERE sku = %(sku)s AND warehouse_id = ANY(%(stores)s)
+    GROUP BY feed_date
+),
+latest AS (
+    SELECT max(feed_date) AS last_day FROM sales
 )
 SELECT s.feed_date, s.units_sold, s.promo_flag, i.stockout_flag, i.on_hand
-FROM core.fact_sales_daily s
+FROM sales s
 CROSS JOIN latest
 LEFT JOIN core.fact_inventory_daily i
-    ON i.feed_date = s.feed_date AND i.sku = s.sku AND i.warehouse_id = s.warehouse_id
-WHERE s.sku = %(sku)s AND s.warehouse_id = %(warehouse_id)s
-  AND s.feed_date > latest.last_day - %(history_days)s
+    ON i.feed_date = s.feed_date AND i.sku = %(sku)s AND i.warehouse_id = %(warehouse_id)s
+WHERE s.feed_date > latest.last_day - %(history_days)s
 ORDER BY s.feed_date
 """
 
 BACKTEST_QUERY = """
-SELECT b.target_date, b.actual, b.yhat, b.baseline
+SELECT b.target_date, sum(b.actual), sum(b.yhat), sum(b.baseline)
 FROM ml.backtest b
 JOIN ml.model_version m ON m.model_version = b.model_version AND m.status = 'ACTIVE'
-WHERE b.sku = %(sku)s AND b.warehouse_id = %(warehouse_id)s
+WHERE b.sku = %(sku)s AND b.warehouse_id = ANY(%(stores)s)
+GROUP BY b.origin_date, b.target_date
 ORDER BY b.target_date
 """
 
 FORECAST_QUERY = """
-SELECT target_date, yhat, model_version
+SELECT target_date, sum(yhat), min(model_version)
 FROM ml.v_current_forecast
-WHERE sku = %(sku)s AND warehouse_id = %(warehouse_id)s
+WHERE sku = %(sku)s AND warehouse_id = ANY(%(stores)s)
+GROUP BY target_date
 ORDER BY target_date
+"""
+
+STORES_QUERY = """
+SELECT warehouse_id FROM core.dim_warehouse
+WHERE warehouse_id = %(warehouse_id)s AND location_type = 'STORE'
+   OR hub_id = %(warehouse_id)s
+ORDER BY warehouse_id
 """
 
 
@@ -51,6 +65,8 @@ def fetch_series(connection, sku: str, warehouse_id: str, history_days: int) -> 
         known_sku, known_warehouse = cursor.fetchone()
         if not (known_sku and known_warehouse):
             raise SeriesNotFound(f"{sku} at {warehouse_id}")
+        cursor.execute(STORES_QUERY, parameters)
+        parameters["stores"] = [row[0] for row in cursor.fetchall()]
         cursor.execute(HISTORY_QUERY, parameters)
         history = [
             {

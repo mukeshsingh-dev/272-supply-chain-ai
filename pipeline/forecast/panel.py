@@ -178,7 +178,11 @@ def load_panel(connection, start: date | None = None, end: date | None = None) -
         products = _copy_frame(
             cursor, sql.SQL("SELECT sku, category, unit_price FROM core.dim_product")
         )
-        warehouses = _copy_frame(cursor, sql.SQL("SELECT warehouse_id FROM core.dim_warehouse"))
+        # Only stores sell, so only stores have demand series; a hub's demand is the sum of its stores'.
+        warehouses = _copy_frame(
+            cursor,
+            sql.SQL("SELECT warehouse_id FROM core.dim_warehouse WHERE location_type = 'STORE'"),
+        )
         promo_column = _promo_column(cursor)
         promo_select = (
             sql.SQL("{}::boolean::int AS promo_flag").format(sql.Identifier(promo_column))

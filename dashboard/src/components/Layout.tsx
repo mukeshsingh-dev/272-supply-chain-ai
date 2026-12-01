@@ -21,6 +21,9 @@ export function Layout() {
 
   return (
     <div className="app">
+      <a className="skip-link" href="#main">
+        Skip to content
+      </a>
       <div className="mobile-bar">
         <button type="button" className="btn small" aria-expanded={open} aria-controls="sidebar" onClick={() => setOpen((v) => !v)}>
           Menu
@@ -66,7 +69,7 @@ export function Layout() {
           </button>
         </div>
       </aside>
-      <main className="main" id="main">
+      <main className="main" id="main" tabIndex={-1}>
         <Outlet />
       </main>
     </div>

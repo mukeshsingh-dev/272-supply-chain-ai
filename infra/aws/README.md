@@ -57,7 +57,7 @@ infra/aws/scripts/post-deploy.sh   # activates the model, runs a forecast and an
 4. `terraform apply -var services_enabled=true`: starts one task per service.
 5. `run-task.sh load-data` (about 15 minutes) and `run-task.sh train` (about 3 minutes).
 
-The URL is `terraform -chdir=infra/aws/terraform output -raw public_url`. To get the demo users' password (`vic.viewer`, `pat.planner`, `max.manager`, `ada.admin`):
+The URL is `terraform -chdir=infra/aws/terraform output -raw public_url`. The demo users (`vic.viewer`, `pat.planner`, `max.manager`, `ada.admin`) share one password: `demo_user_password` in `terraform.tfvars` if set, otherwise a random one. To read it:
 
 ```bash
 aws secretsmanager get-secret-value \
@@ -107,7 +107,7 @@ Running, the stack costs roughly $8 to $10 a day (Fargate about $5, RDS about $1
 
 ## Known limits
 
-- The ETL worker isn't deployed. Feeds are loaded once by `load-data`; continuous ingestion would need the feeds in S3 or EFS.
+- The ETL worker isn't deployed. Feeds are loaded once by `load-data`; continuous ingestion would need the feeds in S3 or EFS. A single day's sales or inventory CSV can still be uploaded on Admin: `forecast-api` runs the worker's checks on it in-process (`POST /v1/feeds`), with no file storage or queue involved.
 - RabbitMQ runs as a single Fargate task without persistent storage, so queued jobs are lost if it restarts. It isn't Amazon MQ because Amazon MQ doesn't expose the Prometheus metrics the Grafana queue panels use.
 - One task per service in one availability zone for RDS. That's for cost; production would use Multi-AZ and at least two tasks per service.
 - Containers don't use read-only root filesystems on AWS yet (compose does).

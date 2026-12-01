@@ -127,5 +127,32 @@ def test_purchase_order_supplier_is_the_product_catalog_supplier(sixty_days: Pat
         for row in csv.DictReader((sixty_days / "catalog/products.csv").open())
     }
     created, updated = _po_events(sixty_days)
-    for row in [*created.values(), *updated]:
+    supplier_orders = [row for row in [*created.values(), *updated] if row["supplier_id"]]
+    assert supplier_orders
+    for row in supplier_orders:
         assert row["supplier_id"] == catalog_supplier[row["sku"]], row["po_id"]
+
+
+def test_suppliers_ship_to_hubs_and_hubs_truck_to_their_own_stores(sixty_days: Path):
+    locations = {
+        row["warehouse_id"]: row
+        for row in csv.DictReader((sixty_days / "catalog/warehouses.csv").open())
+    }
+    hubs = {key for key, row in locations.items() if row["location_type"] == "HUB"}
+    assert len(hubs) == 6
+    assert len(locations) - len(hubs) == 30
+    created, _ = _po_events(sixty_days)
+    trucks = [row for row in created.values() if row["source_warehouse_id"]]
+    assert trucks
+    for row in created.values():
+        if row["supplier_id"]:
+            assert not row["source_warehouse_id"] and row["warehouse_id"] in hubs, row["po_id"]
+        else:
+            assert row["source_warehouse_id"] == locations[row["warehouse_id"]]["hub_id"], row[
+                "po_id"
+            ]
+    assert {
+        row["warehouse_id"]
+        for row in _rows(sixty_days, "sales")
+        if row["warehouse_id"] in locations
+    } <= set(locations) - hubs

@@ -44,9 +44,20 @@
 	handle {
 		header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'"
 		root * /srv/dashboard
+		# Built files are named by content hash, so an existing one can be cached for a year. A missing one
+		# (an older or newer build, e.g. while two versions run during a deploy) must be a plain 404: falling
+		# back to index.html would hand the browser HTML as its stylesheet and cache it for a year.
 		@assets path /assets/*
-		header @assets Cache-Control "public, max-age=31536000, immutable"
-		try_files {path} /index.html
-		file_server
+		handle @assets {
+			@built file
+			header @built Cache-Control "public, max-age=31536000, immutable"
+			file_server
+		}
+		handle {
+			# The page is tiny and names the current build's files, so browsers must re-check it on every load.
+			header Cache-Control "no-cache"
+			try_files {path} /index.html
+			file_server
+		}
 	}
 }

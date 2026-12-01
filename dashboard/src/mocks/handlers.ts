@@ -1,11 +1,14 @@
 import { http, HttpResponse, type JsonBodyType } from "msw";
-import type { Decision, Recommendation, RecommendationStatus, Role, Summary, Warehouse } from "../api/types";
-import { AS_OF, DEMO_USERS, EVALUATION_ROWS, PRODUCTS, WAREHOUSES, freshState, openOrdersFor, seriesFor, type MockState } from "./data";
+import type { Decision, OptimizationRun, OrderStatus, Recommendation, RecommendationStatus, Role, Summary, Warehouse } from "../api/types";
+import { FEED_COLUMNS, parseCsv } from "../pages/feedCsv";
+import { AS_OF, DEMO_USERS, addDays, arrivalIfApprovedToday, EVALUATION_ROWS, PRODUCTS, WAREHOUSES, freshState, openOrdersFor, seriesFor, type MockState } from "./data";
 
 let state: MockState = freshState();
+const optimizationRuns = new Map<string, OptimizationRun>();
 
 export function resetMockState() {
   state = freshState();
+  optimizationRuns.clear();
 }
 
 const API = "*/api/v1";
@@ -233,10 +236,13 @@ export const handlers = [
     rec.version += 1;
     event(rec, from, user, body.comment ?? null, previousQuantity, quantity);
     if (draftOrderId) {
+      rec.expectedArrival = arrivalIfApprovedToday(rec.leadDays);
       state.orders.unshift({
         orderId: draftOrderId, kind: rec.kind === "TRANSFER" ? "TRANSFER" : "PURCHASE", recommendationId: rec.recommendationId, sku: rec.sku,
         productName: rec.productName, warehouseId: rec.warehouseId, sourceWarehouseId: rec.sourceWarehouseId, supplierId: rec.supplierId,
-        quantity, totalValue: value, freightCost: rec.freightCost, expectedArrival: rec.expectedArrival, status: "DRAFT",
+        quantity, totalValue: value, freightCost: rec.freightCost, expectedArrival: rec.expectedArrival, status: "NOT_STARTED",
+        leavesOn: addDays(rec.expectedArrival, -Math.max(rec.leadDays - 1, 0)), startedAt: null, arrivedAt: null,
+        shipmentId: rec.shipmentId ?? null, distanceMiles: rec.distanceMiles ?? null, leadDays: rec.leadDays,
         createdBy: user.username, createdAt: new Date().toISOString(),
       });
     }
@@ -269,7 +275,27 @@ export const handlers = [
   http.get(`${API}/orders`, secured("any", ({ request }) => {
     const url = new URL(request.url);
     const kind = url.searchParams.get("kind");
-    return HttpResponse.json(page(state.orders.filter((o) => !kind || o.kind === kind), url));
+    const status = url.searchParams.get("status");
+    return HttpResponse.json(page(state.orders.filter((o) => (!kind || o.kind === kind) && (!status || o.status === status)), url));
+  })),
+
+  http.post(`${API}/orders/:orderId/status`, secured(["PLANNER", "SUPPLY_MANAGER", "ADMIN"], async ({ request, params, user }) => {
+    const path = new URL(request.url).pathname;
+    const lines = state.orders.filter((o) => o.orderId === params.orderId);
+    if (lines.length === 0) return problem(404, "Not Found", `order ${params.orderId} not found`, path);
+    const body = (await request.json().catch(() => ({}))) as { status?: OrderStatus };
+    const order: OrderStatus[] = ["NOT_STARTED", "IN_TRANSIT", "ARRIVED"];
+    if (body.status !== "IN_TRANSIT" && body.status !== "ARRIVED") return problem(400, "Bad Request", "status must be IN_TRANSIT or ARRIVED", path);
+    const current = lines[0].status;
+    if (order.indexOf(body.status) <= order.indexOf(current)) return problem(409, "Conflict", `order ${params.orderId} is already ${current}`, path);
+    const now = new Date().toISOString();
+    for (const line of lines) {
+      line.status = body.status;
+      line.startedAt = line.startedAt ?? now;
+      if (body.status === "ARRIVED") line.arrivedAt = now;
+    }
+    audit(user, body.status === "ARRIVED" ? "ORDER_ARRIVED" : "ORDER_STARTED", "draft_order", String(params.orderId), { status: current }, { status: body.status });
+    return HttpResponse.json({ orderId: params.orderId, status: body.status });
   })),
 
   http.get(`${API}/audit`, secured(["SUPPLY_MANAGER", "ADMIN"], ({ request }) => {
@@ -299,6 +325,60 @@ export const handlers = [
     return HttpResponse.json(setting, { headers: { ETag: `"${setting.version}"` } });
   })),
 
+  // Mirrors pipeline/upload.py: header, required fields, numbers, catalog, duplicate IDs, the feed date and the 5% gate.
+  http.post(`${API}/feeds`, secured(["ADMIN"], async ({ request, user }) => {
+    const url = new URL(request.url);
+    const kind = url.searchParams.get("kind") as "sales" | "inventory";
+    const feedDate = url.searchParams.get("feedDate") ?? "";
+    if (!(kind in FEED_COLUMNS)) return problem(422, "Unprocessable Entity", "kind must be sales or inventory", url.pathname);
+    const text = await request.text();
+    if (!text) return problem(422, "Unprocessable Entity", "the file is empty", url.pathname);
+    const runId = crypto.randomUUID();
+    const expected = FEED_COLUMNS[kind];
+    const base = { file_key: `upload/${kind}/${feedDate}-${runId.slice(0, 8)}.csv`, etl_run_id: runId, kind, feed_date: feedDate, sha256: "mock", expected_header: expected };
+    const empty = { good_rows: 0, inserted_rows: 0, quarantined_rows: 0, reasons: [], bad_rows: [] };
+    const [header = [], ...records] = parseCsv(text).filter((r) => r.some((cell) => cell !== ""));
+    const names = header.map((h) => h.trim());
+    if (names.join(",") !== expected.join(",")) {
+      return HttpResponse.json({ ...base, ...empty, status: "REJECTED", row_count: 0, reason: "FILE_SCHEMA_MISMATCH", detail: `the columns do not match ${kind === "inventory" ? "an" : "a"} ${kind} feed`, header: names });
+    }
+    if (records.length === 0) return HttpResponse.json({ ...base, ...empty, status: "REJECTED", row_count: 0, reason: "FILE_EMPTY", detail: "the file has a header but no rows" });
+    const skus = new Set(PRODUCTS.map((p) => p.sku));
+    const warehouses = new Set(WAREHOUSES.map((w) => w.warehouseId));
+    const numeric = kind === "sales" ? ["units_sold", "unit_price"] : ["on_hand", "on_order", "reorder_point"];
+    const seen = new Set<string>();
+    const bad: { line_number: number; reason_code: string; row: Record<string, string> }[] = [];
+    records.forEach((cells, index) => {
+      const row = Object.fromEntries(expected.map((name, i) => [name, cells[i] ?? ""]));
+      const id = row[expected[1]];
+      let reason = expected.find((name) => row[name] === "") ? `MISSING_FIELD:${expected.find((name) => row[name] === "")}` : null;
+      reason ??= numeric.find((name) => Number.isNaN(Number(row[name]))) ? `BAD_TYPE:${numeric.find((name) => Number.isNaN(Number(row[name])))}` : null;
+      reason ??= numeric.find((name) => Number(row[name]) < 0) ? `NEGATIVE_VALUE:${numeric.find((name) => Number(row[name]) < 0)}` : null;
+      reason ??= !skus.has(row.sku) ? "UNKNOWN_SKU" : !warehouses.has(row.warehouse_id) ? "UNKNOWN_WAREHOUSE" : null;
+      reason ??= row.feed_date !== feedDate ? "FEED_DATE_MISMATCH" : seen.has(id) ? "DUPLICATE_KEY" : null;
+      seen.add(id);
+      if (reason) bad.push({ line_number: index + 2, reason_code: reason, row });
+    });
+    const counts = new Map<string, number>();
+    bad.forEach((b) => counts.set(b.reason_code, (counts.get(b.reason_code) ?? 0) + 1));
+    const gate = bad.length / records.length > 0.05;
+    const good = gate ? 0 : records.length - bad.length;
+    const result = {
+      ...base,
+      status: gate ? "REJECTED" : bad.length ? "QUARANTINED" : "LOADED",
+      row_count: records.length,
+      good_rows: good,
+      inserted_rows: good,
+      quarantined_rows: bad.length,
+      reasons: [...counts].map(([reason_code, count]) => ({ reason_code, count })),
+      bad_rows: bad.slice(0, 100),
+      ...(gate ? { reason: "QUALITY_GATE_REJECTED", detail: `${bad.length} of ${records.length} rows are bad, over the 5% limit, so no rows were loaded` } : {}),
+    };
+    state.jobs.unshift({ kind: "ETL", id: runId, status: "SUCCEEDED", detail: `upload by ${user.username}: ${good} loaded, ${bad.length} quarantined`, startedAt: new Date().toISOString(), finishedAt: new Date().toISOString() });
+    audit(user, "FEED_UPLOADED", "feed_file", result.file_key, null, { kind, feed_date: feedDate, status: result.status, row_count: result.row_count, quarantined_rows: bad.length });
+    return HttpResponse.json(result);
+  })),
+
   http.post(`${API}/optimization-runs`, secured(["PLANNER", "ADMIN"], ({ user }) => {
     const superseded = state.recommendations.filter((r) => OPEN.includes(r.status)).length;
     const runId = crypto.randomUUID();
@@ -308,9 +388,21 @@ export const handlers = [
       overstocked: state.risks.filter((r) => r.overstocked).length, reorders: state.recommendations.filter((r) => r.kind === "REORDER").length,
       transfers: state.recommendations.filter((r) => r.kind === "TRANSFER").length, superseded,
     };
-    state.jobs.unshift({ kind: "OPTIMIZATION", id: runId, status: "SUCCEEDED", detail: `as of ${AS_OF} high=${summary.high} reorders=${summary.reorders} transfers=${summary.transfers} by ${user.username}`, startedAt: new Date().toISOString(), finishedAt: new Date().toISOString() });
+    const now = new Date().toISOString();
+    state.jobs.unshift({ kind: "OPTIMIZATION", id: runId, status: "SUCCEEDED", detail: `as of ${AS_OF} high=${summary.high} reorders=${summary.reorders} transfers=${summary.transfers} by ${user.username}`, startedAt: now, finishedAt: now });
     audit(user, "OPTIMIZATION_RUN", "optimization_run", runId, null, summary);
-    return HttpResponse.json(summary);
+    optimizationRuns.set(runId, { runId, status: "SUCCEEDED", requestedBy: user.username, startedAt: now, finishedAt: now, result: summary, error: null });
+    return HttpResponse.json(
+      { runId, status: "RUNNING", requestedBy: user.username, startedAt: now, finishedAt: null, result: null, error: null },
+      { status: 202, headers: { Location: `/api/v1/optimization-runs/${runId}` } },
+    );
+  })),
+
+  http.get(`${API}/optimization-runs/:runId`, secured("any", ({ request, params }) => {
+    const run = optimizationRuns.get(params.runId);
+    return run
+      ? HttpResponse.json(run)
+      : problem(404, "Not Found", `optimization run ${params.runId} was not found`, new URL(request.url).pathname);
   })),
 
   http.post(`${API}/forecast-runs`, secured(["PLANNER", "ADMIN"], ({ user }) => {
