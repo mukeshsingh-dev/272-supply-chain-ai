@@ -1,3 +1,5 @@
+// Page routes, all inside the shared Layout. RequireRole hides pages a role cannot use; the API
+// enforces the same roles, so this is only for a clearer UI, not security.
 import { Route, Routes } from "react-router-dom";
 import { Layout } from "./components/Layout";
 import { RequireRole } from "./components/RequireRole";

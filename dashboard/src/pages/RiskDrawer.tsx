@@ -1,3 +1,6 @@
+// Side drawer opened from the Risks page for one product at one location. Shows the projected stock
+// line, any pending truck or reorder that could be decided in place, the demand history and forecast,
+// and the stock, supplier and open purchase order details behind the risk level.
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -11,6 +14,7 @@ import { groupShipments } from "./shipments";
 import { StockChart } from "./StockChart";
 import { demandFrom, projectStock } from "./stockProjection";
 
+/** Modal drawer for one SKU/location. Escape, the backdrop or Close dismiss it. */
 export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehouseId: string; onClose: () => void }) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const detail = useQuery({
@@ -30,11 +34,13 @@ export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehou
   });
   const settings = useQuery({ queryKey: ["settings"], queryFn: ({ signal }) => api.settings(signal) });
   const limit = settings.data?.find((s) => s.key === "planner_limit_usd")?.value ?? 10000;
+  // Keep whole shipment cards, but only those with a line for this product here.
   const cards = groupShipments(pending.data?.items ?? []).filter((lines) =>
     lines.some((line) => line.sku === sku && line.warehouseId === warehouseId),
   );
   const inbound = cards.flat().filter((line) => line.sku === sku && line.warehouseId === warehouseId);
 
+  // Move focus into the dialog on open and close it on Escape.
   useEffect(() => {
     closeRef.current?.focus();
     const onKey = (event: KeyboardEvent) => {
@@ -45,6 +51,8 @@ export function RiskDrawer({ sku, warehouseId, onClose }: { sku: string; warehou
   }, [onClose]);
 
   const d = detail.data;
+  // Project stock forward from the last day of sales history, counting open POs and the pending lines,
+  // so the chart can compare the plan with and without approving them.
   const start = series.data?.data.history.at(-1)?.date;
   const points =
     d && start && series.data

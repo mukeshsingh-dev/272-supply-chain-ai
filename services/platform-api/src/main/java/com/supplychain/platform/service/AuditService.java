@@ -9,6 +9,13 @@ import java.util.List;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
 
+/**
+ * Writes and reads the append-only audit trail in {@code app.audit_log}.
+ *
+ * <p>Each entry records who acted (username and roles), what they did, which entity changed, JSON snapshots
+ * before and after, and the request id. A database trigger rejects UPDATE, DELETE and TRUNCATE on the
+ * table (see ADR 0006), so this class only inserts and selects.
+ */
 @Service
 public class AuditService {
     private final JdbcClient jdbc;
@@ -21,15 +28,21 @@ public class AuditService {
         this.request = request;
     }
 
+    /** Records an action by the current authenticated user within the current HTTP request. */
     public void record(String action, String entityType, String entityId, Object before, Object after) {
         record(Actor.current(), currentRequestId(), action, entityType, entityId, before, after);
     }
 
+    /** The request id that {@code RequestIdFilter} stored on the current request, or null if none. */
     public String currentRequestId() {
         Object requestId = request.getAttribute(RequestIdFilter.ATTRIBUTE);
         return requestId == null ? null : requestId.toString();
     }
 
+    /**
+     * Records an action with an explicit actor and request id. Background work such as an optimization run
+     * executes off the request thread, so it passes the values it captured when the run was started.
+     */
     public void record(
             Actor actor, String requestId, String action, String entityType, String entityId, Object before, Object after) {
         try {
@@ -53,6 +66,10 @@ public class AuditService {
         }
     }
 
+    /**
+     * Returns one page of audit entries, newest first, optionally filtered by entity type and/or actor.
+     * A null filter matches everything; the CAST lets PostgreSQL type a null parameter.
+     */
     public List<java.util.Map<String, Object>> list(String entityType, String actorName, int page, int size) {
         String filter = " WHERE (CAST(:entityType AS text) IS NULL OR entity_type = :entityType)"
                 + " AND (CAST(:actorName AS text) IS NULL OR actor = :actorName)";
@@ -93,6 +110,7 @@ public class AuditService {
         return items;
     }
 
+    /** Total entries matching the same filters as {@link #list}, used for pagination. */
     public long count(String entityType, String actorName) {
         String filter = " WHERE (CAST(:entityType AS text) IS NULL OR entity_type = :entityType)"
                 + " AND (CAST(:actorName AS text) IS NULL OR actor = :actorName)";

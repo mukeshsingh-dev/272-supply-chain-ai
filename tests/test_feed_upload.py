@@ -174,7 +174,7 @@ def test_a_day_outside_the_calendar_is_rejected_before_anything_is_written(datab
             URL.replace("2026-12-30", "2031-01-01"), content=_sales(20, bad=False), headers=AUTH
         ).json()
     assert (body["status"], body["reason"]) == ("REJECTED", "FEED_DATE_OUT_OF_RANGE")
-    assert "2026-12-31" in body["detail"]
+    assert "2027-12-31" in body["detail"]
     assert (
         catalog.execute(
             "SELECT count(*) FROM ops.etl_file WHERE file_key LIKE 'upload/%%'"

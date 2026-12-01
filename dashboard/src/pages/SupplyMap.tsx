@@ -1,3 +1,6 @@
+// Supply map page: an SVG map of the US with every hub and store, the hub-to-store spokes, and
+// arrows for transfer trucks (pending approval or approved and still on the way). A side panel
+// shows either the selected location's risk mix and top risks, or the trucks on a selected route.
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "react-router-dom";
@@ -15,9 +18,11 @@ import { TransferFlows } from "../map/TransferFlows";
 import { WarehouseMarker } from "../map/WarehouseMarker";
 import { storeLabelSide } from "../map/layout";
 
+/** Side panel for one hub or store: its role in the network, risk mix, truck counts and top risks. */
 function WarehousePanel({ warehouse, all }: { warehouse: Warehouse; all: Warehouse[] }) {
   const hub = all.find((w) => w.warehouseId === warehouse.hubId);
   const stores = all.filter((w) => w.hubId === warehouse.warehouseId);
+  // "|| 1" avoids dividing by zero for a location with no assessments yet.
   const total = warehouse.high + warehouse.medium + warehouse.low || 1;
   const risks = useQuery({
     queryKey: ["risks", "warehouse", warehouse.warehouseId],
@@ -151,6 +156,7 @@ function RoutePanel({ flow, onClose }: { flow: Flow; onClose: () => void }) {
   );
 }
 
+/** The Supply map page. */
 export function SupplyMap() {
   const warehouses = useQuery({ queryKey: ["warehouses"], queryFn: ({ signal }) => api.warehouses(signal) });
   const transfers = useQuery({
@@ -169,12 +175,14 @@ export function SupplyMap() {
 
   if (warehouses.isLoading) return <Loading />;
   if (warehouses.error || !warehouses.data) return <ErrorState error={warehouses.error} retry={() => void warehouses.refetch()} />;
+  // Approved transfers count as moving only if they land after the latest data date.
   const moving = inTransit(approved.data?.items ?? [], summary.data?.optimization?.asOfDate);
   const flows = [
     ...aggregateFlows(transfers.data?.items ?? [], warehouses.data, "pending"),
     ...aggregateFlows(moving, warehouses.data, "approved"),
   ];
   const route = flows.find((flow) => flow.key === selectedFlow) ?? null;
+  // With nothing clicked yet, open on the hub with the most high-risk products.
   const selected =
     warehouses.data.find((w) => w.warehouseId === selectedId) ??
     [...warehouses.data].filter((w) => w.locationType === "HUB").sort((a, b) => b.high - a.high)[0] ??
@@ -210,11 +218,13 @@ export function SupplyMap() {
               })}
             </g>
             {showFlows && <TransferFlows flows={flows} warehouses={warehouses.data} active={activeFlow} selected={selectedFlow} onHover={setActiveFlow} onSelect={setSelectedFlow} />}
+            {/* Stores first, hubs last: SVG paints in order, so hub rings sit on top of nearby store dots. */}
             {[...warehouses.data].sort((a, b) => (a.locationType === b.locationType ? 0 : a.locationType === "HUB" ? 1 : -1)).map((w) => {
               const point = project(w.longitude, w.latitude);
               if (!point) return null;
               const hub = w.hubId ? warehouses.data.find((h) => h.warehouseId === w.hubId) : undefined;
               const hubPoint = hub && project(hub.longitude, hub.latitude);
+              // Place the store's label on the side facing away from its hub.
               const labelSide = storeLabelSide(w.city, hubPoint ? point[0] - hubPoint[0] : 0, hubPoint ? point[1] - hubPoint[1] : 1);
               return (
                 <WarehouseMarker

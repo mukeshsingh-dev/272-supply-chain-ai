@@ -1,3 +1,5 @@
+// Bulk decision bar for the Approvals page: select several cards, then approve or reject them all
+// with one shared comment. Each card is sent as its own API call, so one failure does not stop the rest.
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { ApiError } from "../api/client";
@@ -17,6 +19,7 @@ function plural(n: number, word: string) {
   return `${fmt.int(n)} ${word}${n === 1 ? "" : "s"}`;
 }
 
+/** Toast text for a finished batch, e.g. "3 orders approved · 1 endorsed for a manager". */
 function describe(outcome: Outcome): string {
   const parts: string[] = [];
   if (outcome.approved) parts.push(`${plural(outcome.approved, "order")} approved`);
@@ -26,6 +29,10 @@ function describe(outcome: Outcome): string {
   return parts.join(" · ") || "Nothing was decided.";
 }
 
+/**
+ * Select-all checkbox, shared comment and Approve/Reject buttons for the picked cards. Hidden when the
+ * user cannot decide any card on the page. A comment is required to reject.
+ */
 export function BulkBar({
   groups,
   eligible,
@@ -50,6 +57,8 @@ export function BulkBar({
   const allPicked = eligible.length > 0 && eligible.every((id) => picked.has(id));
   const busy = progress !== null;
 
+  // Decides cards one by one, in order, so progress can be shown and each call carries its own
+  // If-Match version and idempotency key.
   async function run(action: "approve" | "reject") {
     const outcome: Outcome = { approved: 0, endorsed: 0, rejected: 0, failed: [] };
     setProgress({ done: 0, total: chosen.length });
@@ -57,7 +66,9 @@ export function BulkBar({
       const head = lines[0];
       try {
         if (action === "approve") {
+          // No lineIds, so the server decides every line of the shipment.
           const { data } = await api.approve(head.recommendationId, head.version, { comment: comment.trim() || undefined });
+          // An above-limit planner approval comes back as an endorsement waiting for a manager.
           if (data.recommendation.status === "PENDING_MANAGER") outcome.endorsed += 1;
           else outcome.approved += 1;
         } else {
@@ -73,6 +84,7 @@ export function BulkBar({
     setComment("");
     onDone();
     toast.show(describe(outcome), outcome.failed.length ? "error" : undefined);
+    // Refresh every cached view a decision can change (inbox, summary, orders, map).
     for (const key of ["recommendations", "summary", "orders", "warehouses"]) void client.invalidateQueries({ queryKey: [key] });
   }
 
